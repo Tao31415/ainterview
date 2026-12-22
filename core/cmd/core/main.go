@@ -10,15 +10,25 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Tao31415/ainterview/core/internal/config"
+	"github.com/Tao31415/ainterview/core/internal/model"
 	"github.com/Tao31415/ainterview/core/internal/transport"
 )
 
 func main() {
 	addr := envOr("CORE_ADDR", "127.0.0.1:8787")
+	configPath := envOr("CORE_CONFIG", "config.yaml")
+
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		log.Printf("core: config load failed (%v), using defaults", err)
+		cfg = config.Default()
+	}
+	llm := model.NewLLMClient(cfg.LLM)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", healthHandler)
-	mux.HandleFunc("/ws", transport.NewServer().Handle)
+	mux.HandleFunc("/ws", transport.NewServer(llm).Handle)
 
 	srv := &http.Server{
 		Addr:              addr,

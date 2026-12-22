@@ -3,9 +3,12 @@ import { useEffect, useRef, useState } from "react";
 export type FrameType =
   | "session.start"
   | "session.end"
+  | "chat.send"
   | "hello"
   | "session.status"
   | "session.idle"
+  | "llm.delta"
+  | "llm.done"
   | "error";
 
 export interface Envelope {

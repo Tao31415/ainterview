@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import { type AudioPipe, createAudioPipe } from "./audio";
 import { useTransport } from "./transport";
 
@@ -19,6 +19,7 @@ export default function App() {
   });
   const audioPipeRef = useRef<AudioPipe | null>(null);
   const sendBinaryRef = useRef<(data: ArrayBuffer) => void>(() => {});
+  const [message, setMessage] = useState("");
 
   const { status, events, send, sendBinary } = useTransport((data) => {
     audioPipeRef.current?.play(data);
@@ -41,6 +42,25 @@ export default function App() {
   function stopAudio() {
     audioPipeRef.current?.stop();
   }
+
+  function sendChat() {
+    const text = message.trim();
+    if (text) {
+      send({ type: "chat.send", data: { text } });
+      setMessage("");
+    }
+  }
+
+  const assistantText = useMemo(() => {
+    let text = "";
+    for (const env of events) {
+      if (env.type === "llm.delta") {
+        const data = env.data as { text?: string } | undefined;
+        text += data?.text ?? "";
+      }
+    }
+    return text;
+  }, [events]);
 
   return (
     <main className="container">
@@ -70,6 +90,21 @@ export default function App() {
       <button type="button" onClick={stopAudio}>
         关闭麦克风
       </button>
+
+      <h2>对话</h2>
+      <input
+        type="text"
+        value={message}
+        placeholder="输入消息…"
+        onChange={(e) => setMessage(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") sendChat();
+        }}
+      />
+      <button type="button" onClick={sendChat}>
+        发送
+      </button>
+      <pre data-testid="assistant">{assistantText || "（等待响应…）"}</pre>
 
       <h2>事件流</h2>
       <pre data-testid="events">

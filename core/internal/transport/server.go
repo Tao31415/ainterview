@@ -9,16 +9,21 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/Tao31415/ainterview/core/internal/audio"
+	"github.com/Tao31415/ainterview/core/internal/model"
 )
+
+// systemPrompt is the persona the LLM is given for slice 4.
+const systemPrompt = "You are a concise, helpful assistant in an AI interview machine."
 
 // Server handles WebSocket connections on the duplex channel.
 type Server struct {
 	audio *audio.Pipeline
+	llm   model.LLM
 }
 
 // NewServer creates a transport server.
-func NewServer() *Server {
-	return &Server{audio: audio.NewPipeline()}
+func NewServer(llm model.LLM) *Server {
+	return &Server{audio: audio.NewPipeline(), llm: llm}
 }
 
 // Handle upgrades an HTTP request to a WebSocket connection and serves the
@@ -79,12 +84,42 @@ func (s *Server) handleFrame(ctx context.Context, conn *websocket.Conn, env Enve
 		})
 	case FrameSessionEnd:
 		_ = writeEnvelope(ctx, conn, Envelope{Type: FrameSessionIdle})
+	case FrameChatSend:
+		s.handleChat(ctx, conn, env)
 	default:
 		_ = writeEnvelope(ctx, conn, Envelope{
 			Type: FrameError,
 			Data: ErrorPayload{Message: "unknown frame type: " + string(env.Type)},
 		})
 	}
+}
+
+// handleChat streams an LLM response for a chat.send frame.
+func (s *Server) handleChat(ctx context.Context, conn *websocket.Conn, env Envelope) {
+	payload, ok := env.Data.(map[string]any)
+	if !ok {
+		_ = writeEnvelope(ctx, conn, Envelope{
+			Type: FrameError,
+			Data: ErrorPayload{Message: "chat.send requires a text payload"},
+		})
+		return
+	}
+	text, _ := payload["text"].(string)
+
+	err := s.llm.StreamChat(ctx, systemPrompt, text, func(delta string) error {
+		return writeEnvelope(ctx, conn, Envelope{
+			Type: FrameLLMDelta,
+			Data: LLMDeltaData{Text: delta},
+		})
+	})
+	if err != nil {
+		_ = writeEnvelope(ctx, conn, Envelope{
+			Type: FrameError,
+			Data: ErrorPayload{Message: err.Error()},
+		})
+		return
+	}
+	_ = writeEnvelope(ctx, conn, Envelope{Type: FrameLLMEnd})
 }
 
 func writeEnvelope(ctx context.Context, conn *websocket.Conn, env Envelope) error {
