@@ -6,15 +6,28 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 )
 
+// fakeLLM stands in for a real provider, streaming fixed fragments.
+type fakeLLM struct{}
+
+func (fakeLLM) StreamChat(_ context.Context, _, _ string, onDelta func(string) error) error {
+	for _, frag := range []string{"Hello", ", ", "world"} {
+		if err := onDelta(frag); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func newTestServer(t *testing.T) *websocket.Conn {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(NewServer().Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -111,5 +124,32 @@ func TestTransportBinaryAudioLoopback(t *testing.T) {
 	}
 	if !bytes.Equal(data, chunk) {
 		t.Fatalf("expected echoed audio chunk, got %v", data)
+	}
+}
+
+func TestTransportChatStreamsLLM(t *testing.T) {
+	conn := newTestServer(t)
+	_ = readEnvelope(t, conn) // hello
+
+	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "hi"}})
+
+	var deltas []string
+	for {
+		env := readEnvelope(t, conn)
+		switch env.Type {
+		case FrameLLMEnd:
+			if got := strings.Join(deltas, ""); got != "Hello, world" {
+				t.Fatalf("expected streamed 'Hello, world', got %q", got)
+			}
+			return
+		case FrameLLMDelta:
+			payload, ok := env.Data.(map[string]any)
+			if !ok {
+				t.Fatalf("expected delta payload, got %v", env.Data)
+			}
+			deltas = append(deltas, payload["text"].(string))
+		case FrameError:
+			t.Fatalf("unexpected error frame: %v", env.Data)
+		}
 	}
 }

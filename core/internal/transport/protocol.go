@@ -7,6 +7,7 @@ type FrameType string
 const (
 	FrameSessionStart FrameType = "session.start"
 	FrameSessionEnd   FrameType = "session.end"
+	FrameChatSend     FrameType = "chat.send"
 )
 
 // Events sent from the Core to the UI.
@@ -14,6 +15,8 @@ const (
 	FrameHello         FrameType = "hello"
 	FrameSessionStatus FrameType = "session.status"
 	FrameSessionIdle   FrameType = "session.idle"
+	FrameLLMDelta      FrameType = "llm.delta"
+	FrameLLMEnd        FrameType = "llm.done"
 	FrameError         FrameType = "error"
 )
 
@@ -33,6 +36,16 @@ type SessionStatus struct {
 // ErrorPayload is the payload of an error event.
 type ErrorPayload struct {
 	Message string `json:"message"`
+}
+
+// ChatSendData is the payload of a chat.send control frame.
+type ChatSendData struct {
+	Text string `json:"text"`
+}
+
+// LLMDeltaData is the payload of an llm.delta event (a streamed fragment).
+type LLMDeltaData struct {
+	Text string `json:"text"`
 }
 
 // Session status values.

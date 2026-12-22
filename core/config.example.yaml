@@ -1,0 +1,8 @@
+# ainterview Core configuration.
+# Sensitive values (api_key) can be overridden by environment variables:
+#   LLM_API_KEY, LLM_BASE_URL, LLM_MODEL
+llm:
+  provider: openai
+  base_url: https://api.openai.com/v1
+  model: gpt-4o-mini
+  api_key: ""
