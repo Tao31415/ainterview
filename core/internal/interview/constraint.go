@@ -7,18 +7,18 @@ import (
 
 // RubricDimension is a scoring dimension with a weight and criteria.
 type RubricDimension struct {
-	Name     string  `yaml:"name"`
-	Weight   float64 `yaml:"weight"`
-	Criteria string  `yaml:"criteria"`
+	Name     string  `yaml:"name" json:"name"`
+	Weight   float64 `yaml:"weight" json:"weight"`
+	Criteria string  `yaml:"criteria" json:"criteria"`
 }
 
 // Constraint is the interview constraint: a persona prompt plus the structured
 // rubric and question bank that constrain the assistant to interview behavior
 // (ADR 0005, ADR 0013).
 type Constraint struct {
-	Persona      string            `yaml:"persona"`
-	Rubric       []RubricDimension  `yaml:"rubric"`
-	QuestionBank []string          `yaml:"question_bank"`
+	Persona      string            `yaml:"persona" json:"persona"`
+	Rubric       []RubricDimension `yaml:"rubric" json:"rubric"`
+	QuestionBank []string          `yaml:"question_bank" json:"question_bank"`
 }
 
 // SystemPrompt builds the system prompt that constrains the LLM to interview
