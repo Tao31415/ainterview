@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"strings"
 
 	"github.com/coder/websocket"
 
 	"github.com/Tao31415/ainterview/core/internal/audio"
 	"github.com/Tao31415/ainterview/core/internal/model"
+	"github.com/Tao31415/ainterview/core/internal/session"
 )
 
 // systemPrompt is the persona the LLM is given for slice 4.
@@ -19,11 +21,12 @@ const systemPrompt = "You are a concise, helpful assistant in an AI interview ma
 type Server struct {
 	audio *audio.Pipeline
 	llm   model.LLM
+	sess  *session.Session
 }
 
 // NewServer creates a transport server.
-func NewServer(llm model.LLM) *Server {
-	return &Server{audio: audio.NewPipeline(), llm: llm}
+func NewServer(llm model.LLM, sess *session.Session) *Server {
+	return &Server{audio: audio.NewPipeline(), llm: llm, sess: sess}
 }
 
 // Handle upgrades an HTTP request to a WebSocket connection and serves the
@@ -91,6 +94,7 @@ func (s *Server) handleFrame(ctx context.Context, conn *websocket.Conn, env Enve
 			Data: SessionStatus{Status: StatusActive},
 		})
 	case FrameSessionEnd:
+		s.sess.Reset()
 		_ = writeEnvelope(ctx, conn, Envelope{Type: FrameSessionIdle})
 	case FrameChatSend:
 		s.handleChat(ctx, conn, env)
@@ -114,7 +118,17 @@ func (s *Server) handleChat(ctx context.Context, conn *websocket.Conn, env Envel
 	}
 	text, _ := payload["text"].(string)
 
-	err := s.llm.StreamChat(ctx, systemPrompt, text, func(delta string) error {
+	s.sess.AddMessage("user", text)
+	conv := s.sess.BuildContext()
+
+	system := systemPrompt
+	if conv.Summary != "" {
+		system += "\n\nConversation summary:\n" + conv.Summary
+	}
+
+	var response strings.Builder
+	err := s.llm.StreamChat(ctx, system, toModelMessages(conv.Messages), func(delta string) error {
+		response.WriteString(delta)
 		return writeEnvelope(ctx, conn, Envelope{
 			Type: FrameLLMDelta,
 			Data: LLMDeltaData{Text: delta},
@@ -127,7 +141,17 @@ func (s *Server) handleChat(ctx context.Context, conn *websocket.Conn, env Envel
 		})
 		return
 	}
+	s.sess.AddMessage("assistant", response.String())
 	_ = writeEnvelope(ctx, conn, Envelope{Type: FrameLLMEnd})
+}
+
+// toModelMessages converts session messages to model messages.
+func toModelMessages(messages []session.Message) []model.Message {
+	out := make([]model.Message, len(messages))
+	for i, m := range messages {
+		out[i] = model.Message{Role: m.Role, Content: m.Content}
+	}
+	return out
 }
 
 func writeEnvelope(ctx context.Context, conn *websocket.Conn, env Envelope) error {

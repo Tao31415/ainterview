@@ -35,7 +35,7 @@ func TestLLMClientStreamsChat(t *testing.T) {
 	})
 
 	var got string
-	err := client.StreamChat(context.Background(), "system", "user", func(delta string) error {
+	err := client.StreamChat(context.Background(), "system", []Message{{Role: "user", Content: "user"}}, func(delta string) error {
 		got += delta
 		return nil
 	})

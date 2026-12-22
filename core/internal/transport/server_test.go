@@ -11,12 +11,15 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/Tao31415/ainterview/core/internal/model"
+	"github.com/Tao31415/ainterview/core/internal/session"
 )
 
 // fakeLLM stands in for a real provider, streaming fixed fragments.
 type fakeLLM struct{}
 
-func (fakeLLM) StreamChat(_ context.Context, _, _ string, onDelta func(string) error) error {
+func (fakeLLM) StreamChat(_ context.Context, _ string, _ []model.Message, onDelta func(string) error) error {
 	for _, frag := range []string{"Hello", ", ", "world"} {
 		if err := onDelta(frag); err != nil {
 			return err
@@ -27,7 +30,7 @@ func (fakeLLM) StreamChat(_ context.Context, _, _ string, onDelta func(string) e
 
 func newTestServer(t *testing.T) *websocket.Conn {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, session.NewSession(0)).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -192,6 +195,61 @@ func TestTransportChatStreamsLLM(t *testing.T) {
 			deltas = append(deltas, payload["text"].(string))
 		case FrameError:
 			t.Fatalf("unexpected error frame: %v", env.Data)
+		}
+	}
+}
+
+// recordingLLM captures the message history it receives.
+type recordingLLM struct {
+	lastMessages []model.Message
+}
+
+func (r *recordingLLM) StreamChat(_ context.Context, _ string, messages []model.Message, onDelta func(string) error) error {
+	r.lastMessages = messages
+	return onDelta("ok")
+}
+
+func TestTransportChatUsesSessionContext(t *testing.T) {
+	llm := &recordingLLM{}
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, session.NewSession(0)).Handle))
+	t.Cleanup(srv.Close)
+
+	url := "ws" + srv.URL[len("http"):] + "/ws"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
+	_ = readEnvelope(t, conn) // hello
+
+	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "first"}})
+	for {
+		if env := readEnvelope(t, conn); env.Type == FrameLLMEnd {
+			break
+		}
+	}
+
+	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "second"}})
+	for {
+		if env := readEnvelope(t, conn); env.Type == FrameLLMEnd {
+			break
+		}
+	}
+
+	// Second turn should carry the first turn's user + assistant messages.
+	want := []model.Message{
+		{Role: "user", Content: "first"},
+		{Role: "assistant", Content: "ok"},
+		{Role: "user", Content: "second"},
+	}
+	if len(llm.lastMessages) != len(want) {
+		t.Fatalf("expected %d messages in context, got %d: %v", len(want), len(llm.lastMessages), llm.lastMessages)
+	}
+	for i := range want {
+		if llm.lastMessages[i] != want[i] {
+			t.Fatalf("message %d: expected %v, got %v", i, want[i], llm.lastMessages[i])
 		}
 	}
 }
