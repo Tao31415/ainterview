@@ -12,6 +12,7 @@ import (
 
 	"github.com/Tao31415/ainterview/core/internal/config"
 	"github.com/Tao31415/ainterview/core/internal/model"
+	"github.com/Tao31415/ainterview/core/internal/session"
 	"github.com/Tao31415/ainterview/core/internal/transport"
 )
 
@@ -25,10 +26,11 @@ func main() {
 		cfg = config.Default()
 	}
 	llm := model.NewLLMClient(cfg.LLM)
+	sess := session.NewSession(0)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", healthHandler)
-	mux.HandleFunc("/ws", transport.NewServer(llm).Handle)
+	mux.HandleFunc("/ws", transport.NewServer(llm, sess).Handle)
 
 	srv := &http.Server{
 		Addr:              addr,

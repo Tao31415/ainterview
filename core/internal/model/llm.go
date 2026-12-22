@@ -9,12 +9,18 @@ import (
 	"github.com/Tao31415/ainterview/core/internal/config"
 )
 
+// Message is a single turn in the conversation sent to the LLM.
+type Message struct {
+	Role    string // "user" or "assistant"
+	Content string
+}
+
 // LLM is the interface the transport layer depends on, so a fake can stand in
 // for a real provider in tests.
 type LLM interface {
-	// StreamChat sends a conversation with a system prompt and a user message,
-	// invoking onDelta for each streamed text fragment.
-	StreamChat(ctx context.Context, system, user string, onDelta func(string) error) error
+	// StreamChat sends a conversation with a system prompt and a message
+	// history, invoking onDelta for each streamed text fragment.
+	StreamChat(ctx context.Context, system string, messages []Message, onDelta func(string) error) error
 }
 
 // LLMClient is the OpenAI-compatible LLM implementation backed by openai-go.
@@ -39,14 +45,20 @@ func NewLLMClient(cfg config.LLMConfig) *LLMClient {
 }
 
 // StreamChat implements LLM using streaming chat completions.
-func (c *LLMClient) StreamChat(ctx context.Context, system, user string, onDelta func(string) error) error {
-	stream := c.client.Chat.Completions.NewStreaming(ctx, openai.ChatCompletionNewParams{
-		Model: c.model,
-		Messages: []openai.ChatCompletionMessageParamUnion{
-			openai.SystemMessage(system),
-			openai.UserMessage(user),
-		},
-	})
+func (c *LLMClient) StreamChat(ctx context.Context, system string, messages []Message, onDelta func(string) error) error {
+	params := openai.ChatCompletionNewParams{
+		Model:    c.model,
+		Messages: []openai.ChatCompletionMessageParamUnion{openai.SystemMessage(system)},
+	}
+	for _, m := range messages {
+		switch m.Role {
+		case "assistant":
+			params.Messages = append(params.Messages, openai.AssistantMessage(m.Content))
+		default:
+			params.Messages = append(params.Messages, openai.UserMessage(m.Content))
+		}
+	}
+	stream := c.client.Chat.Completions.NewStreaming(ctx, params)
 	defer stream.Close()
 
 	for stream.Next() {
