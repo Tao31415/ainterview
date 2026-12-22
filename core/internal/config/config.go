@@ -5,11 +5,14 @@ import (
 	"os"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/Tao31415/ainterview/core/internal/interview"
 )
 
 // Config is the root configuration loaded from a single YAML file.
 type Config struct {
 	LLM LLMConfig `yaml:"llm"`
+	Interview interview.Constraint `yaml:"interview"`
 }
 
 // LLMConfig configures the OpenAI-compatible LLM provider.
