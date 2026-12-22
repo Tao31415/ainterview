@@ -17,6 +17,7 @@ const (
 	FrameSessionIdle   FrameType = "session.idle"
 	FrameLLMDelta      FrameType = "llm.delta"
 	FrameLLMEnd        FrameType = "llm.done"
+	FrameBargeIn       FrameType = "barge-in"
 	FrameError         FrameType = "error"
 )
 

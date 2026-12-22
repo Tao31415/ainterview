@@ -113,7 +113,9 @@ func TestTransportBinaryAudioLoopback(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	chunk := []byte{0x10, 0x20, 0x30, 0x40}
+	// Low-amplitude chunk (silence) so VAD does not emit a barge-in; this test
+	// verifies the audio loopback path only.
+	chunk := []byte{0x01, 0x00, 0x01, 0x00}
 	if err := conn.Write(ctx, websocket.MessageBinary, chunk); err != nil {
 		t.Fatalf("write binary audio: %v", err)
 	}
@@ -124,6 +126,46 @@ func TestTransportBinaryAudioLoopback(t *testing.T) {
 	}
 	if !bytes.Equal(data, chunk) {
 		t.Fatalf("expected echoed audio chunk, got %v", data)
+	}
+}
+
+func TestTransportBargeInOnSpeechAudio(t *testing.T) {
+	conn := newTestServer(t)
+	_ = readEnvelope(t, conn) // hello
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// High-amplitude PCM chunk = speech onset.
+	speech := []byte{
+		0x10, 0x27, 0x10, 0x27, 0x10, 0x27, 0x10, 0x27, // 10000, 10000, 10000, 10000
+	}
+	if err := conn.Write(ctx, websocket.MessageBinary, speech); err != nil {
+		t.Fatalf("write speech audio: %v", err)
+	}
+
+	// The server emits the barge-in event first, then the echoed downlink audio.
+	for i := 0; i < 2; i++ {
+		typ, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("read frame %d: %v", i, err)
+		}
+		if typ == websocket.MessageText {
+			var env Envelope
+			if err := json.Unmarshal(data, &env); err != nil {
+				t.Fatalf("unmarshal frame %d: %v", i, err)
+			}
+			if i != 0 || env.Type != FrameBargeIn {
+				t.Fatalf("frame %d: expected barge-in first, got %s", i, env.Type)
+			}
+		} else {
+			if i != 1 {
+				t.Fatalf("frame %d: expected downlink audio second, got binary", i)
+			}
+			if !bytes.Equal(data, speech) {
+				t.Fatalf("expected echoed audio chunk, got %v", data)
+			}
+		}
 	}
 }
 
