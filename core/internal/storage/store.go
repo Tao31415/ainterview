@@ -28,6 +28,9 @@ type Store struct {
 
 // NewStore opens (or creates) the SQLite database and audio directory.
 func NewStore(dbPath, audioDir string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		return nil, fmt.Errorf("create db dir: %w", err)
+	}
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)

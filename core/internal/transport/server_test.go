@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/Tao31415/ainterview/core/internal/model"
+	"github.com/Tao31415/ainterview/core/internal/interview"
 	"github.com/Tao31415/ainterview/core/internal/session"
 	"github.com/Tao31415/ainterview/core/internal/storage"
 )
@@ -33,7 +34,7 @@ func (fakeLLM) StreamChat(_ context.Context, _ string, _ []model.Message, onDelt
 func newTestServer(t *testing.T) *websocket.Conn {
 	t.Helper()
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, session.NewSession(0), store).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, session.NewSession(0), store, interview.Constraint{}).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -215,18 +216,61 @@ func TestTransportChatStreamsLLM(t *testing.T) {
 
 // recordingLLM captures the message history it receives.
 type recordingLLM struct {
+	lastSystem   string
 	lastMessages []model.Message
 }
 
-func (r *recordingLLM) StreamChat(_ context.Context, _ string, messages []model.Message, onDelta func(string) error) error {
+func (r *recordingLLM) StreamChat(_ context.Context, system string, messages []model.Message, onDelta func(string) error) error {
+	r.lastSystem = system
 	r.lastMessages = messages
 	return onDelta("ok")
+}
+
+func TestTransportChatUsesInterviewConstraintPrompt(t *testing.T) {
+	llm := &recordingLLM{}
+	constraint := interview.Constraint{
+		Persona: "You are a rigorous technical interviewer.",
+		Rubric: []interview.RubricDimension{
+			{Name: "depth", Weight: 0.6, Criteria: "deep understanding"},
+		},
+		QuestionBank: []string{"Explain your hardest project."},
+	}
+	store := newTestStore(t)
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, session.NewSession(0), store, constraint).Handle))
+	t.Cleanup(srv.Close)
+
+	url := "ws" + srv.URL[len("http"):] + "/ws"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
+	_ = readEnvelope(t, conn) // hello
+
+	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "hi"}})
+	for {
+		if env := readEnvelope(t, conn); env.Type == FrameLLMEnd {
+			break
+		}
+	}
+
+	if !strings.Contains(llm.lastSystem, "rigorous technical interviewer") {
+		t.Fatalf("expected persona in system prompt, got:\n%s", llm.lastSystem)
+	}
+	if !strings.Contains(llm.lastSystem, "depth") {
+		t.Fatalf("expected rubric in system prompt, got:\n%s", llm.lastSystem)
+	}
+	if !strings.Contains(llm.lastSystem, "Explain your hardest project.") {
+		t.Fatalf("expected question bank in system prompt, got:\n%s", llm.lastSystem)
+	}
 }
 
 func TestTransportChatUsesSessionContext(t *testing.T) {
 	llm := &recordingLLM{}
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, session.NewSession(0), store).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, session.NewSession(0), store, interview.Constraint{}).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -271,7 +315,7 @@ func TestTransportChatUsesSessionContext(t *testing.T) {
 
 func TestTransportPersistsChatAndAudio(t *testing.T) {
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, session.NewSession(0), store).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, session.NewSession(0), store, interview.Constraint{}).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"

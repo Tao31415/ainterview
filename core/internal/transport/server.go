@@ -10,13 +10,11 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/Tao31415/ainterview/core/internal/audio"
+	"github.com/Tao31415/ainterview/core/internal/interview"
 	"github.com/Tao31415/ainterview/core/internal/model"
 	"github.com/Tao31415/ainterview/core/internal/session"
 	"github.com/Tao31415/ainterview/core/internal/storage"
 )
-
-// systemPrompt is the persona the LLM is given for slice 4.
-const systemPrompt = "You are a concise, helpful assistant in an AI interview machine."
 
 // Server handles WebSocket connections on the duplex channel.
 type Server struct {
@@ -24,11 +22,12 @@ type Server struct {
 	llm   model.LLM
 	sess  *session.Session
 	store *storage.Store
+	constraint interview.Constraint
 }
 
 // NewServer creates a transport server.
-func NewServer(llm model.LLM, sess *session.Session, store *storage.Store) *Server {
-	return &Server{audio: audio.NewPipeline(), llm: llm, sess: sess, store: store}
+func NewServer(llm model.LLM, sess *session.Session, store *storage.Store, constraint interview.Constraint) *Server {
+	return &Server{audio: audio.NewPipeline(), llm: llm, sess: sess, store: store, constraint: constraint}
 }
 
 // Handle upgrades an HTTP request to a WebSocket connection and serves the
@@ -135,7 +134,7 @@ func (s *Server) handleChat(ctx context.Context, conn *websocket.Conn, env Envel
 	}
 	conv := s.sess.BuildContext()
 
-	system := systemPrompt
+	system := s.constraint.SystemPrompt()
 	if conv.Summary != "" {
 		system += "\n\nConversation summary:\n" + conv.Summary
 	}

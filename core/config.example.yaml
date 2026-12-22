@@ -6,3 +6,18 @@ llm:
   base_url: https://api.openai.com/v1
   model: gpt-4o-mini
   api_key: ""
+
+# Interview constraint: persona prompt plus structured rubric and question
+# bank (ADR 0005, ADR 0013). Applied as the LLM system prompt.
+interview:
+  persona: "You are a rigorous, fair technical interviewer."
+  rubric:
+    - name: depth
+      weight: 0.6
+      criteria: "Demonstrates deep, accurate understanding of the topic."
+    - name: clarity
+      weight: 0.4
+      criteria: "Communicates answers clearly and concisely."
+  question_bank:
+    - "Tell me about your most challenging project."
+    - "How do you approach debugging a difficult problem?"
