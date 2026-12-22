@@ -12,6 +12,7 @@ import (
 	"github.com/Tao31415/ainterview/core/internal/audio"
 	"github.com/Tao31415/ainterview/core/internal/model"
 	"github.com/Tao31415/ainterview/core/internal/session"
+	"github.com/Tao31415/ainterview/core/internal/storage"
 )
 
 // systemPrompt is the persona the LLM is given for slice 4.
@@ -22,11 +23,12 @@ type Server struct {
 	audio *audio.Pipeline
 	llm   model.LLM
 	sess  *session.Session
+	store *storage.Store
 }
 
 // NewServer creates a transport server.
-func NewServer(llm model.LLM, sess *session.Session) *Server {
-	return &Server{audio: audio.NewPipeline(), llm: llm, sess: sess}
+func NewServer(llm model.LLM, sess *session.Session, store *storage.Store) *Server {
+	return &Server{audio: audio.NewPipeline(), llm: llm, sess: sess, store: store}
 }
 
 // Handle upgrades an HTTP request to a WebSocket connection and serves the
@@ -57,6 +59,9 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 			// Audio frames: route through the audio pipeline and send back
 			// the downlink audio.
 			downlink, events := s.audio.Process(ctx, data)
+			if err := s.store.AppendAudio(data); err != nil {
+				log.Printf("transport: persist audio: %v", err)
+			}
 			for _, ev := range events {
 				if ev.Type == audio.EventBargeIn {
 					if err := writeEnvelope(ctx, conn, Envelope{Type: FrameBargeIn}); err != nil {
@@ -89,12 +94,18 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleFrame(ctx context.Context, conn *websocket.Conn, env Envelope) {
 	switch env.Type {
 	case FrameSessionStart:
+		if _, err := s.store.StartSession(); err != nil {
+			log.Printf("transport: start session storage: %v", err)
+		}
 		_ = writeEnvelope(ctx, conn, Envelope{
 			Type: FrameSessionStatus,
 			Data: SessionStatus{Status: StatusActive},
 		})
 	case FrameSessionEnd:
 		s.sess.Reset()
+		if err := s.store.EndSession(); err != nil {
+			log.Printf("transport: end session storage: %v", err)
+		}
 		_ = writeEnvelope(ctx, conn, Envelope{Type: FrameSessionIdle})
 	case FrameChatSend:
 		s.handleChat(ctx, conn, env)
@@ -119,6 +130,9 @@ func (s *Server) handleChat(ctx context.Context, conn *websocket.Conn, env Envel
 	text, _ := payload["text"].(string)
 
 	s.sess.AddMessage("user", text)
+	if err := s.store.SaveMessage("user", text); err != nil {
+		log.Printf("transport: persist user message: %v", err)
+	}
 	conv := s.sess.BuildContext()
 
 	system := systemPrompt
@@ -142,6 +156,9 @@ func (s *Server) handleChat(ctx context.Context, conn *websocket.Conn, env Envel
 		return
 	}
 	s.sess.AddMessage("assistant", response.String())
+	if err := s.store.SaveMessage("assistant", response.String()); err != nil {
+		log.Printf("transport: persist assistant message: %v", err)
+	}
 	_ = writeEnvelope(ctx, conn, Envelope{Type: FrameLLMEnd})
 }
 

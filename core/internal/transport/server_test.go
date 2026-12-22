@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/Tao31415/ainterview/core/internal/model"
 	"github.com/Tao31415/ainterview/core/internal/session"
+	"github.com/Tao31415/ainterview/core/internal/storage"
 )
 
 // fakeLLM stands in for a real provider, streaming fixed fragments.
@@ -30,7 +32,8 @@ func (fakeLLM) StreamChat(_ context.Context, _ string, _ []model.Message, onDelt
 
 func newTestServer(t *testing.T) *websocket.Conn {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, session.NewSession(0)).Handle))
+	store := newTestStore(t)
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, session.NewSession(0), store).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -43,6 +46,17 @@ func newTestServer(t *testing.T) *websocket.Conn {
 	}
 	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
 	return conn
+}
+
+func newTestStore(t *testing.T) *storage.Store {
+	t.Helper()
+	dir := t.TempDir()
+	store, err := storage.NewStore(dir+"/test.db", dir+"/audio")
+	if err != nil {
+		t.Fatalf("new store: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+	return store
 }
 
 func readEnvelope(t *testing.T, conn *websocket.Conn) Envelope {
@@ -211,7 +225,8 @@ func (r *recordingLLM) StreamChat(_ context.Context, _ string, messages []model.
 
 func TestTransportChatUsesSessionContext(t *testing.T) {
 	llm := &recordingLLM{}
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, session.NewSession(0)).Handle))
+	store := newTestStore(t)
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, session.NewSession(0), store).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -251,5 +266,60 @@ func TestTransportChatUsesSessionContext(t *testing.T) {
 		if llm.lastMessages[i] != want[i] {
 			t.Fatalf("message %d: expected %v, got %v", i, want[i], llm.lastMessages[i])
 		}
+	}
+}
+
+func TestTransportPersistsChatAndAudio(t *testing.T) {
+	store := newTestStore(t)
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, session.NewSession(0), store).Handle))
+	t.Cleanup(srv.Close)
+
+	url := "ws" + srv.URL[len("http"):] + "/ws"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
+	_ = readEnvelope(t, conn) // hello
+
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+	_ = readEnvelope(t, conn) // session.status
+
+	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "hi"}})
+	for {
+		if env := readEnvelope(t, conn); env.Type == FrameLLMEnd {
+			break
+		}
+	}
+
+	// Low-amplitude audio chunk (silence) to avoid barge-in.
+	chunk := []byte{0x01, 0x00, 0x01, 0x00}
+	if err := conn.Write(ctx, websocket.MessageBinary, chunk); err != nil {
+		t.Fatalf("write audio: %v", err)
+	}
+	if _, _, err := conn.Read(ctx); err != nil { // echoed downlink audio
+		t.Fatalf("read downlink audio: %v", err)
+	}
+
+	id := store.SessionID()
+	if id == "" {
+		t.Fatalf("expected an active session ID")
+	}
+	msgs, err := store.Messages(id)
+	if err != nil {
+		t.Fatalf("Messages: %v", err)
+	}
+	if len(msgs) != 2 || msgs[0].Content != "hi" || msgs[1].Content != "Hello, world" {
+		t.Fatalf("unexpected persisted messages: %+v", msgs)
+	}
+
+	audio, err := os.ReadFile(store.AudioPath(id))
+	if err != nil {
+		t.Fatalf("read audio: %v", err)
+	}
+	if !bytes.Equal(audio, chunk) {
+		t.Fatalf("expected persisted audio chunk, got %v", audio)
 	}
 }
