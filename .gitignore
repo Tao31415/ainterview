@@ -1,0 +1,16 @@
+# Go
+/core/core
+/core/ainterview-core
+*.test
+*.out
+
+# Node / pnpm
+node_modules/
+dist/
+*.local
+*.tsbuildinfo
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
