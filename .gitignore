@@ -10,6 +10,9 @@ dist/
 *.local
 *.tsbuildinfo
 
+# Local run data
+data/
+
 # Editor / OS
 .DS_Store
 .idea/

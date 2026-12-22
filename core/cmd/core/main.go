@@ -7,18 +7,21 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/Tao31415/ainterview/core/internal/config"
 	"github.com/Tao31415/ainterview/core/internal/model"
 	"github.com/Tao31415/ainterview/core/internal/session"
+	"github.com/Tao31415/ainterview/core/internal/storage"
 	"github.com/Tao31415/ainterview/core/internal/transport"
 )
 
 func main() {
 	addr := envOr("CORE_ADDR", "127.0.0.1:8787")
 	configPath := envOr("CORE_CONFIG", "config.yaml")
+	dataDir := envOr("CORE_DATA_DIR", "data")
 
 	cfg, err := config.Load(configPath)
 	if err != nil {
@@ -27,10 +30,18 @@ func main() {
 	}
 	llm := model.NewLLMClient(cfg.LLM)
 	sess := session.NewSession(0)
+	store, err := storage.NewStore(
+		filepath.Join(dataDir, "ainterview.db"),
+		filepath.Join(dataDir, "audio"),
+	)
+	if err != nil {
+		log.Fatalf("core: open storage: %v", err)
+	}
+	defer store.Close()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", healthHandler)
-	mux.HandleFunc("/ws", transport.NewServer(llm, sess).Handle)
+	mux.HandleFunc("/ws", transport.NewServer(llm, sess, store).Handle)
 
 	srv := &http.Server{
 		Addr:              addr,
