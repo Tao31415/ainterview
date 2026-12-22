@@ -1,0 +1,93 @@
+package transport
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+func newTestServer(t *testing.T) *websocket.Conn {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(NewServer().Handle))
+	t.Cleanup(srv.Close)
+
+	url := "ws" + srv.URL[len("http"):] + "/ws"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatalf("dial websocket: %v", err)
+	}
+	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
+	return conn
+}
+
+func readEnvelope(t *testing.T, conn *websocket.Conn) Envelope {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, data, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read frame: %v", err)
+	}
+	var env Envelope
+	if err := json.Unmarshal(data, &env); err != nil {
+		t.Fatalf("unmarshal frame: %v", err)
+	}
+	return env
+}
+
+func sendEnvelope(t *testing.T, conn *websocket.Conn, env Envelope) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	data, err := json.Marshal(env)
+	if err != nil {
+		t.Fatalf("marshal frame: %v", err)
+	}
+	if err := conn.Write(ctx, websocket.MessageText, data); err != nil {
+		t.Fatalf("write frame: %v", err)
+	}
+}
+
+func TestTransportHandshakeAndControlFrames(t *testing.T) {
+	conn := newTestServer(t)
+
+	hello := readEnvelope(t, conn)
+	if hello.Type != FrameHello {
+		t.Fatalf("expected hello frame, got %s", hello.Type)
+	}
+
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+	status := readEnvelope(t, conn)
+	if status.Type != FrameSessionStatus {
+		t.Fatalf("expected session.status frame, got %s", status.Type)
+	}
+	payload, ok := status.Data.(map[string]any)
+	if !ok || payload["status"] != StatusActive {
+		t.Fatalf("expected session.status active, got %v", status.Data)
+	}
+
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
+	idle := readEnvelope(t, conn)
+	if idle.Type != FrameSessionIdle {
+		t.Fatalf("expected session.idle frame, got %s", idle.Type)
+	}
+}
+
+func TestTransportUnknownFrameReturnsError(t *testing.T) {
+	conn := newTestServer(t)
+	_ = readEnvelope(t, conn) // hello
+
+	sendEnvelope(t, conn, Envelope{Type: FrameType("bogus")})
+	errFrame := readEnvelope(t, conn)
+	if errFrame.Type != FrameError {
+		t.Fatalf("expected error frame, got %s", errFrame.Type)
+	}
+}
