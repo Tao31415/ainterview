@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -11,8 +12,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Tao31415/ainterview/core/internal/config"
 	"github.com/Tao31415/ainterview/core/internal/analysis"
+	"github.com/Tao31415/ainterview/core/internal/config"
+	"github.com/Tao31415/ainterview/core/internal/interview"
 	"github.com/Tao31415/ainterview/core/internal/model"
 	"github.com/Tao31415/ainterview/core/internal/session"
 	"github.com/Tao31415/ainterview/core/internal/storage"
@@ -43,6 +45,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", healthHandler)
+	mux.HandleFunc("/config", configHandler(cfg))
 	mux.HandleFunc("/ws", transport.NewServer(llm, sess, store, cfg.Interview, scorer).Handle)
 
 	srv := &http.Server{
@@ -74,6 +77,34 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok"))
+}
+
+// configHandler returns the current configuration for display in the UI. The
+// API key itself is never sent to the client, only whether one is configured.
+func configHandler(cfg *config.Config) http.HandlerFunc {
+	type llmView struct {
+		Provider  string `json:"provider"`
+		BaseURL   string `json:"base_url"`
+		Model     string `json:"model"`
+		APIKeySet bool   `json:"api_key_set"`
+	}
+	type view struct {
+		LLM       llmView              `json:"llm"`
+		Interview interview.Constraint `json:"interview"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(view{
+			LLM: llmView{
+				Provider:  cfg.LLM.Provider,
+				BaseURL:   cfg.LLM.BaseURL,
+				Model:     cfg.LLM.Model,
+				APIKeySet: cfg.LLM.APIKey != "",
+			},
+			Interview: cfg.Interview,
+		})
+	}
 }
 
 func envOr(key, fallback string) string {

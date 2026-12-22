@@ -11,16 +11,16 @@ import (
 
 // Config is the root configuration loaded from a single YAML file.
 type Config struct {
-	LLM LLMConfig `yaml:"llm"`
-	Interview interview.Constraint `yaml:"interview"`
+	LLM       LLMConfig            `yaml:"llm" json:"llm"`
+	Interview interview.Constraint `yaml:"interview" json:"interview"`
 }
 
 // LLMConfig configures the OpenAI-compatible LLM provider.
 type LLMConfig struct {
-	Provider string `yaml:"provider"`
-	BaseURL  string `yaml:"base_url"`
-	Model    string `yaml:"model"`
-	APIKey   string `yaml:"api_key"`
+	Provider string `yaml:"provider" json:"provider"`
+	BaseURL  string `yaml:"base_url" json:"base_url"`
+	Model    string `yaml:"model" json:"model"`
+	APIKey   string `yaml:"api_key" json:"api_key"`
 }
 
 // Load reads the configuration from the given path and applies environment
