@@ -1,0 +1,43 @@
+package transport
+
+// FrameType identifies the kind of a text frame carried over the duplex channel.
+type FrameType string
+
+// Control commands sent from the UI to the Core.
+const (
+	FrameSessionStart FrameType = "session.start"
+	FrameSessionEnd   FrameType = "session.end"
+)
+
+// Events sent from the Core to the UI.
+const (
+	FrameHello         FrameType = "hello"
+	FrameSessionStatus FrameType = "session.status"
+	FrameSessionIdle   FrameType = "session.idle"
+	FrameError         FrameType = "error"
+)
+
+// Envelope is the JSON-serializable text frame exchanged over the channel.
+// Audio is carried as binary frames and is not part of this envelope; the
+// audio frame types are reserved for a later slice.
+type Envelope struct {
+	Type FrameType `json:"type"`
+	Data any       `json:"data,omitempty"`
+}
+
+// SessionStatus is the payload of a session.status event.
+type SessionStatus struct {
+	Status string `json:"status"`
+}
+
+// ErrorPayload is the payload of an error event.
+type ErrorPayload struct {
+	Message string `json:"message"`
+}
+
+// Session status values.
+const (
+	StatusIdle    = "idle"
+	StatusActive  = "active"
+	StatusEnded   = "ended"
+)

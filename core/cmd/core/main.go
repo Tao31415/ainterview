@@ -9,6 +9,8 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/Tao31415/ainterview/core/internal/transport"
 )
 
 func main() {
@@ -16,6 +18,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", healthHandler)
+	mux.HandleFunc("/ws", transport.NewServer().Handle)
 
 	srv := &http.Server{
 		Addr:              addr,
