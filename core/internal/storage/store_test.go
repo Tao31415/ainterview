@@ -1,0 +1,70 @@
+package storage
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func newTestStore(t *testing.T) *Store {
+	t.Helper()
+	dir := t.TempDir()
+	s, err := NewStore(filepath.Join(dir, "test.db"), filepath.Join(dir, "audio"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func TestStorePersistsMessagesAndAudio(t *testing.T) {
+	s := newTestStore(t)
+
+	id, err := s.StartSession()
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+
+	if err := s.SaveMessage("user", "hello"); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+	if err := s.AppendAudio([]byte{1, 2, 3, 4}); err != nil {
+		t.Fatalf("AppendAudio: %v", err)
+	}
+	if err := s.SaveMessage("assistant", "hi there"); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+
+	msgs, err := s.Messages(id)
+	if err != nil {
+		t.Fatalf("Messages: %v", err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("expected 2 messages, got %d", len(msgs))
+	}
+	if msgs[0].Role != "user" || msgs[0].Content != "hello" {
+		t.Fatalf("unexpected first message: %+v", msgs[0])
+	}
+	if msgs[1].Role != "assistant" || msgs[1].Content != "hi there" {
+		t.Fatalf("unexpected second message: %+v", msgs[1])
+	}
+
+	audio, err := os.ReadFile(filepath.Join(s.audioDir, id+".pcm"))
+	if err != nil {
+		t.Fatalf("read audio: %v", err)
+	}
+	if len(audio) != 4 {
+		t.Fatalf("expected 4 audio bytes, got %d", len(audio))
+	}
+
+	if err := s.EndSession(); err != nil {
+		t.Fatalf("EndSession: %v", err)
+	}
+}
+
+func TestStoreRequiresActiveSessionForMessages(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.SaveMessage("user", "x"); err == nil {
+		t.Fatalf("expected error saving message without active session")
+	}
+}
