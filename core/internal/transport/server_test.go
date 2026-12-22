@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -89,5 +90,26 @@ func TestTransportUnknownFrameReturnsError(t *testing.T) {
 	errFrame := readEnvelope(t, conn)
 	if errFrame.Type != FrameError {
 		t.Fatalf("expected error frame, got %s", errFrame.Type)
+	}
+}
+
+func TestTransportBinaryAudioLoopback(t *testing.T) {
+	conn := newTestServer(t)
+	_ = readEnvelope(t, conn) // hello
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	chunk := []byte{0x10, 0x20, 0x30, 0x40}
+	if err := conn.Write(ctx, websocket.MessageBinary, chunk); err != nil {
+		t.Fatalf("write binary audio: %v", err)
+	}
+
+	_, data, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read downlink audio: %v", err)
+	}
+	if !bytes.Equal(data, chunk) {
+		t.Fatalf("expected echoed audio chunk, got %v", data)
 	}
 }

@@ -7,14 +7,18 @@ import (
 	"net/http"
 
 	"github.com/coder/websocket"
+
+	"github.com/Tao31415/ainterview/core/internal/audio"
 )
 
 // Server handles WebSocket connections on the duplex channel.
-type Server struct{}
+type Server struct {
+	audio *audio.Pipeline
+}
 
 // NewServer creates a transport server.
 func NewServer() *Server {
-	return &Server{}
+	return &Server{audio: audio.NewPipeline()}
 }
 
 // Handle upgrades an HTTP request to a WebSocket connection and serves the
@@ -41,8 +45,16 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 			log.Printf("transport: client disconnected: %v", err)
 			return
 		}
-		if typ != websocket.MessageText {
-			// Binary frames (audio) are reserved for a later slice; ignore for now.
+		if typ == websocket.MessageBinary {
+			// Audio frames: route through the audio pipeline and send back
+			// the downlink audio.
+			downlink := s.audio.Process(ctx, data)
+			if len(downlink) > 0 {
+				if err := conn.Write(ctx, websocket.MessageBinary, downlink); err != nil {
+					log.Printf("transport: write downlink audio: %v", err)
+					return
+				}
+			}
 			continue
 		}
 		var env Envelope

@@ -28,10 +28,12 @@ function wsUrl(): string {
   return `${protocol}://${window.location.host}/ws`;
 }
 
-export function useTransport() {
+export function useTransport(onBinary?: (data: ArrayBuffer) => void) {
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const [events, setEvents] = useState<Envelope[]>([]);
   const socketRef = useRef<WebSocket | null>(null);
+  const onBinaryRef = useRef(onBinary);
+  onBinaryRef.current = onBinary;
 
   useEffect(() => {
     const socket = new WebSocket(wsUrl());
@@ -41,11 +43,18 @@ export function useTransport() {
     socket.addEventListener("close", () => setStatus("closed"));
     socket.addEventListener("error", () => setStatus("closed"));
     socket.addEventListener("message", (event: MessageEvent) => {
+      if (event.data instanceof Blob) {
+        const reader = new FileReader();
+        reader.onload = () =>
+          onBinaryRef.current?.(reader.result as ArrayBuffer);
+        reader.readAsArrayBuffer(event.data);
+        return;
+      }
       try {
         const env: Envelope = JSON.parse(String(event.data));
         setEvents((prev) => [...prev, env]);
       } catch {
-        // Ignore non-JSON frames for now.
+        // Ignore non-JSON text frames.
       }
     });
 
@@ -61,5 +70,11 @@ export function useTransport() {
     }
   };
 
-  return { status, events, send };
+  const sendBinary = (data: ArrayBuffer) => {
+    if (socketRef.current?.readyState === WebSocket.OPEN) {
+      socketRef.current.send(data);
+    }
+  };
+
+  return { status, events, send, sendBinary };
 }
