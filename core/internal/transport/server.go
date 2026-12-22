@@ -53,7 +53,15 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		if typ == websocket.MessageBinary {
 			// Audio frames: route through the audio pipeline and send back
 			// the downlink audio.
-			downlink := s.audio.Process(ctx, data)
+			downlink, events := s.audio.Process(ctx, data)
+			for _, ev := range events {
+				if ev.Type == audio.EventBargeIn {
+					if err := writeEnvelope(ctx, conn, Envelope{Type: FrameBargeIn}); err != nil {
+						log.Printf("transport: write barge-in: %v", err)
+						return
+					}
+				}
+			}
 			if len(downlink) > 0 {
 				if err := conn.Write(ctx, websocket.MessageBinary, downlink); err != nil {
 					log.Printf("transport: write downlink audio: %v", err)
