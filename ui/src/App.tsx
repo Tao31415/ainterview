@@ -1,7 +1,33 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { type AudioPipe, createAudioPipe } from "./audio";
 import { useTransport } from "./transport";
+
+interface RubricDimension {
+  name: string;
+  weight: number;
+  criteria: string;
+}
+
+interface AppConfig {
+  llm: {
+    provider: string;
+    base_url: string;
+    model: string;
+    api_key_set: boolean;
+  };
+  interview: {
+    persona: string;
+    rubric: RubricDimension[];
+    question_bank: string[];
+  };
+}
+
+interface Turn {
+  id: number;
+  role: string;
+  text: string;
+}
 
 async function fetchHealth(): Promise<string> {
   const res = await fetch("/healthz");
@@ -9,6 +35,14 @@ async function fetchHealth(): Promise<string> {
     throw new Error(`health check failed: ${res.status}`);
   }
   return res.text();
+}
+
+async function fetchConfig(): Promise<AppConfig> {
+  const res = await fetch("/config");
+  if (!res.ok) {
+    throw new Error(`config fetch failed: ${res.status}`);
+  }
+  return res.json();
 }
 
 export default function App() {
@@ -20,6 +54,9 @@ export default function App() {
   const audioPipeRef = useRef<AudioPipe | null>(null);
   const sendBinaryRef = useRef<(data: ArrayBuffer) => void>(() => {});
   const [message, setMessage] = useState("");
+  const [transcript, setTranscript] = useState<Turn[]>([]);
+  const processedRef = useRef(0);
+  const turnIdRef = useRef(0);
 
   const { status, events, send, sendBinary } = useTransport((data) => {
     audioPipeRef.current?.play(data);
@@ -45,27 +82,55 @@ export default function App() {
 
   function sendChat() {
     const text = message.trim();
-    if (text) {
+    if (text && status === "open") {
       send({ type: "chat.send", data: { text } });
       setMessage("");
+      setTranscript((prev) => [
+        ...prev,
+        { id: ++turnIdRef.current, role: "user", text },
+      ]);
     }
   }
 
-  const assistantText = useMemo(() => {
-    let text = "";
-    for (const env of events) {
-      if (env.type === "llm.delta") {
-        const data = env.data as { text?: string } | undefined;
-        text += data?.text ?? "";
-      }
-    }
-    return text;
-  }, [events]);
+  function startSession() {
+    setTranscript([]);
+    processedRef.current = events.length;
+    send({ type: "session.start" });
+  }
 
   const bargeInCount = useMemo(
     () => events.filter((env) => env.type === "barge-in").length,
     [events],
   );
+
+  const config = useQuery({
+    queryKey: ["config"],
+    queryFn: fetchConfig,
+  });
+
+  useEffect(() => {
+    for (let i = processedRef.current; i < events.length; i++) {
+      const env = events[i];
+      if (env.type === "llm.delta") {
+        const text = (env.data as { text?: string } | undefined)?.text ?? "";
+        setTranscript((prev) => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          if (last && last.role === "assistant") {
+            next[next.length - 1] = { ...last, text: last.text + text };
+          } else {
+            next.push({
+              id: ++turnIdRef.current,
+              role: "assistant",
+              text,
+            });
+          }
+          return next;
+        });
+      }
+      processedRef.current = i + 1;
+    }
+  }, [events]);
 
   return (
     <main className="container">
@@ -81,10 +146,14 @@ export default function App() {
 
       <h2>双工通道</h2>
       <p>连接状态：{status}</p>
-      <button type="button" onClick={() => send({ type: "session.start" })}>
+      <button type="button" onClick={startSession} disabled={status !== "open"}>
         开始会话
       </button>
-      <button type="button" onClick={() => send({ type: "session.end" })}>
+      <button
+        type="button"
+        onClick={() => send({ type: "session.end" })}
+        disabled={status !== "open"}
+      >
         结束会话
       </button>
 
@@ -109,10 +178,27 @@ export default function App() {
           if (e.key === "Enter") sendChat();
         }}
       />
-      <button type="button" onClick={sendChat}>
+      <button type="button" onClick={sendChat} disabled={status !== "open"}>
         发送
       </button>
-      <pre data-testid="assistant">{assistantText || "（等待响应…）"}</pre>
+
+      <h2>转录</h2>
+      <div data-testid="transcript" className="transcript">
+        {transcript.length === 0
+          ? "（暂无对话）"
+          : transcript.map((turn) => (
+              <div key={turn.id} className={`turn turn-${turn.role}`}>
+                <span className="turn-role">{turn.role}</span>
+                <span className="turn-text">{turn.text}</span>
+              </div>
+            ))}
+      </div>
+
+      <h2>配置</h2>
+      <ConfigPanel
+        config={config.data}
+        error={config.isError ? String(config.error) : undefined}
+      />
 
       <h2>事件流</h2>
       <pre data-testid="events">
@@ -121,5 +207,68 @@ export default function App() {
           : events.map((env) => JSON.stringify(env)).join("\n")}
       </pre>
     </main>
+  );
+}
+
+function ConfigPanel({
+  config,
+  error,
+}: {
+  config?: AppConfig;
+  error?: string;
+}) {
+  if (error) {
+    return <p>配置加载失败：{error}</p>;
+  }
+  if (!config) {
+    return <p>配置加载中…</p>;
+  }
+  return (
+    <div className="config" data-testid="config">
+      <h3>LLM</h3>
+      <label>
+        Provider
+        <input defaultValue={config.llm.provider} readOnly />
+      </label>
+      <label>
+        Base URL
+        <input defaultValue={config.llm.base_url} readOnly />
+      </label>
+      <label>
+        Model
+        <input defaultValue={config.llm.model} readOnly />
+      </label>
+      <label>
+        API Key
+        <input
+          defaultValue={config.llm.api_key_set ? "已配置" : "未配置"}
+          readOnly
+        />
+      </label>
+      <p className="note">
+        配置由 Core 启动时从 YAML / 环境变量加载，修改后需重启 Core 生效。
+      </p>
+
+      <h3>面试约束</h3>
+      <label>
+        Persona
+        <textarea defaultValue={config.interview.persona} readOnly rows={2} />
+      </label>
+      <h4>评分维度（rubric）</h4>
+      {config.interview.rubric.map((d) => (
+        <div key={d.name} className="rubric-row">
+          <span>
+            {d.name}（权重 {d.weight}）
+          </span>
+          <span>{d.criteria}</span>
+        </div>
+      ))}
+      <h4>题目库</h4>
+      <ul>
+        {config.interview.question_bank.map((q) => (
+          <li key={q}>{q}</li>
+        ))}
+      </ul>
+    </div>
   );
 }
