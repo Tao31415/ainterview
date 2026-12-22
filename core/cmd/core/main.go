@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Tao31415/ainterview/core/internal/config"
+	"github.com/Tao31415/ainterview/core/internal/analysis"
 	"github.com/Tao31415/ainterview/core/internal/model"
 	"github.com/Tao31415/ainterview/core/internal/session"
 	"github.com/Tao31415/ainterview/core/internal/storage"
@@ -30,6 +31,7 @@ func main() {
 	}
 	llm := model.NewLLMClient(cfg.LLM)
 	sess := session.NewSession(0)
+	scorer := analysis.NewScorer(llm, cfg.Interview.Rubric)
 	store, err := storage.NewStore(
 		filepath.Join(dataDir, "ainterview.db"),
 		filepath.Join(dataDir, "audio"),
@@ -41,7 +43,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", healthHandler)
-	mux.HandleFunc("/ws", transport.NewServer(llm, sess, store, cfg.Interview).Handle)
+	mux.HandleFunc("/ws", transport.NewServer(llm, sess, store, cfg.Interview, scorer).Handle)
 
 	srv := &http.Server{
 		Addr:              addr,

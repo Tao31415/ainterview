@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/Tao31415/ainterview/core/internal/analysis"
 	"github.com/Tao31415/ainterview/core/internal/model"
 	"github.com/Tao31415/ainterview/core/internal/interview"
 	"github.com/Tao31415/ainterview/core/internal/session"
@@ -34,7 +35,7 @@ func (fakeLLM) StreamChat(_ context.Context, _ string, _ []model.Message, onDelt
 func newTestServer(t *testing.T) *websocket.Conn {
 	t.Helper()
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, session.NewSession(0), store, interview.Constraint{}).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, session.NewSession(0), store, interview.Constraint{}, nil).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -236,7 +237,7 @@ func TestTransportChatUsesInterviewConstraintPrompt(t *testing.T) {
 		QuestionBank: []string{"Explain your hardest project."},
 	}
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, session.NewSession(0), store, constraint).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, session.NewSession(0), store, constraint, nil).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -270,7 +271,7 @@ func TestTransportChatUsesInterviewConstraintPrompt(t *testing.T) {
 func TestTransportChatUsesSessionContext(t *testing.T) {
 	llm := &recordingLLM{}
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, session.NewSession(0), store, interview.Constraint{}).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, session.NewSession(0), store, interview.Constraint{}, nil).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -315,7 +316,7 @@ func TestTransportChatUsesSessionContext(t *testing.T) {
 
 func TestTransportPersistsChatAndAudio(t *testing.T) {
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, session.NewSession(0), store, interview.Constraint{}).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, session.NewSession(0), store, interview.Constraint{}, nil).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -365,5 +366,67 @@ func TestTransportPersistsChatAndAudio(t *testing.T) {
 	}
 	if !bytes.Equal(audio, chunk) {
 		t.Fatalf("expected persisted audio chunk, got %v", audio)
+	}
+}
+
+// scoringLLM returns a fixed JSON score for the scorer.
+type scoringLLM struct{}
+
+func (scoringLLM) StreamChat(_ context.Context, _ string, _ []model.Message, onDelta func(string) error) error {
+	err := onDelta(`{"overall": 90, "dimensions": [{"name": "depth", "score": 90}]}`)
+	return err
+}
+
+func TestTransportScoresSessionOnEnd(t *testing.T) {
+	store := newTestStore(t)
+	scorer := analysis.NewScorer(scoringLLM{}, nil)
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, session.NewSession(0), store, interview.Constraint{}, scorer).Handle))
+	t.Cleanup(srv.Close)
+
+	url := "ws" + srv.URL[len("http"):] + "/ws"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
+	_ = readEnvelope(t, conn) // hello
+
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+	_ = readEnvelope(t, conn) // session.status
+	id := store.SessionID()
+	if id == "" {
+		t.Fatalf("expected active session ID")
+	}
+
+	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "hi"}})
+	for {
+		if env := readEnvelope(t, conn); env.Type == FrameLLMEnd {
+			break
+		}
+	}
+
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
+	_ = readEnvelope(t, conn) // session.idle
+
+	// Scoring runs asynchronously; poll for the persisted score.
+	deadline := time.Now().Add(3 * time.Second)
+	var score storage.Score
+	for time.Now().Before(deadline) {
+		score, err = store.Score(id)
+		if err != nil {
+			t.Fatalf("Score: %v", err)
+		}
+		if score.Overall != 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if score.Overall != 90 {
+		t.Fatalf("expected overall score 90, got %+v", score)
+	}
+	if len(score.Dimensions) != 1 || score.Dimensions[0].Name != "depth" {
+		t.Fatalf("unexpected dimensions: %+v", score.Dimensions)
 	}
 }

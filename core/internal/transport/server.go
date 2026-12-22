@@ -6,9 +6,11 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/coder/websocket"
 
+	"github.com/Tao31415/ainterview/core/internal/analysis"
 	"github.com/Tao31415/ainterview/core/internal/audio"
 	"github.com/Tao31415/ainterview/core/internal/interview"
 	"github.com/Tao31415/ainterview/core/internal/model"
@@ -23,11 +25,12 @@ type Server struct {
 	sess  *session.Session
 	store *storage.Store
 	constraint interview.Constraint
+	scorer *analysis.Scorer
 }
 
 // NewServer creates a transport server.
-func NewServer(llm model.LLM, sess *session.Session, store *storage.Store, constraint interview.Constraint) *Server {
-	return &Server{audio: audio.NewPipeline(), llm: llm, sess: sess, store: store, constraint: constraint}
+func NewServer(llm model.LLM, sess *session.Session, store *storage.Store, constraint interview.Constraint, scorer *analysis.Scorer) *Server {
+	return &Server{audio: audio.NewPipeline(), llm: llm, sess: sess, store: store, constraint: constraint, scorer: scorer}
 }
 
 // Handle upgrades an HTTP request to a WebSocket connection and serves the
@@ -101,10 +104,12 @@ func (s *Server) handleFrame(ctx context.Context, conn *websocket.Conn, env Enve
 			Data: SessionStatus{Status: StatusActive},
 		})
 	case FrameSessionEnd:
+		sessionID := s.store.SessionID()
 		s.sess.Reset()
 		if err := s.store.EndSession(); err != nil {
 			log.Printf("transport: end session storage: %v", err)
 		}
+		go s.runScoring(sessionID)
 		_ = writeEnvelope(ctx, conn, Envelope{Type: FrameSessionIdle})
 	case FrameChatSend:
 		s.handleChat(ctx, conn, env)
@@ -168,6 +173,30 @@ func toModelMessages(messages []session.Message) []model.Message {
 		out[i] = model.Message{Role: m.Role, Content: m.Content}
 	}
 	return out
+}
+
+// runScoring scores a finished session asynchronously: it reads the persisted
+// transcript, scores it against the rubric, and writes the result back.
+func (s *Server) runScoring(sessionID string) {
+	if sessionID == "" || s.scorer == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	msgs, err := s.store.Messages(sessionID)
+	if err != nil {
+		log.Printf("transport: scoring read messages: %v", err)
+		return
+	}
+	score, err := s.scorer.Score(ctx, sessionID, msgs)
+	if err != nil {
+		log.Printf("transport: scoring: %v", err)
+		return
+	}
+	if err := s.store.SaveScore(score); err != nil {
+		log.Printf("transport: save score: %v", err)
+	}
 }
 
 func writeEnvelope(ctx context.Context, conn *websocket.Conn, env Envelope) error {
