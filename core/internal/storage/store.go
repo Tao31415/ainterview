@@ -17,6 +17,20 @@ type Message struct {
 	CreatedAt time.Time
 }
 
+// DimensionScore is a per-dimension score.
+type DimensionScore struct {
+	Name  string
+	Score float64
+}
+
+// Score is the persisted scoring result for a session.
+type Score struct {
+	SessionID  string
+	Overall    float64
+	Dimensions []DimensionScore
+	CreatedAt  time.Time
+}
+
 // Store persists session text/metadata in SQLite and audio in files, with
 // real-time append (ADR 0003).
 type Store struct {
@@ -70,6 +84,18 @@ CREATE TABLE IF NOT EXISTS messages (
 	role TEXT,
 	content TEXT,
 	created_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS scores (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	session_id TEXT,
+	overall REAL,
+	created_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS dimension_scores (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	session_id TEXT,
+	name TEXT,
+	score REAL
 );`
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate: %w", err)
@@ -174,4 +200,64 @@ func (s *Store) Messages(sessionID string) ([]Message, error) {
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// SaveScore persists a scoring result for a session.
+func (s *Store) SaveScore(score Score) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("save score: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(
+		`INSERT INTO scores (session_id, overall, created_at) VALUES (?, ?, ?)`,
+		score.SessionID, score.Overall, time.Now().UnixMilli(),
+	); err != nil {
+		return fmt.Errorf("save score: %w", err)
+	}
+	for _, d := range score.Dimensions {
+		if _, err := tx.Exec(
+			`INSERT INTO dimension_scores (session_id, name, score) VALUES (?, ?, ?)`,
+			score.SessionID, d.Name, d.Score,
+		); err != nil {
+			return fmt.Errorf("save dimension score: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+// Score returns the persisted scoring result for a session, if any.
+func (s *Store) Score(sessionID string) (Score, error) {
+	var sc Score
+	var created int64
+	err := s.db.QueryRow(
+		`SELECT overall, created_at FROM scores WHERE session_id = ? ORDER BY id DESC LIMIT 1`,
+		sessionID,
+	).Scan(&sc.Overall, &created)
+	if err == sql.ErrNoRows {
+		return Score{}, nil
+	}
+	if err != nil {
+		return Score{}, fmt.Errorf("query score: %w", err)
+	}
+	sc.SessionID = sessionID
+	sc.CreatedAt = time.UnixMilli(created)
+
+	rows, err := s.db.Query(
+		`SELECT name, score FROM dimension_scores WHERE session_id = ? ORDER BY id`,
+		sessionID,
+	)
+	if err != nil {
+		return Score{}, fmt.Errorf("query dimension scores: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var d DimensionScore
+		if err := rows.Scan(&d.Name, &d.Score); err != nil {
+			return Score{}, err
+		}
+		sc.Dimensions = append(sc.Dimensions, d)
+	}
+	return sc, rows.Err()
 }

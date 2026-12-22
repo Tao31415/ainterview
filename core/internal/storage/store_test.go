@@ -68,3 +68,32 @@ func TestStoreRequiresActiveSessionForMessages(t *testing.T) {
 		t.Fatalf("expected error saving message without active session")
 	}
 }
+
+func TestStoreSaveAndReadScore(t *testing.T) {
+	s := newTestStore(t)
+	id, err := s.StartSession()
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	if err := s.SaveScore(Score{
+		SessionID: id,
+		Overall:   88,
+		Dimensions: []DimensionScore{
+			{Name: "depth", Score: 90},
+			{Name: "clarity", Score: 85},
+		},
+	}); err != nil {
+		t.Fatalf("SaveScore: %v", err)
+	}
+
+	got, err := s.Score(id)
+	if err != nil {
+		t.Fatalf("Score: %v", err)
+	}
+	if got.Overall != 88 || got.SessionID != id {
+		t.Fatalf("unexpected score: %+v", got)
+	}
+	if len(got.Dimensions) != 2 || got.Dimensions[0].Name != "depth" || got.Dimensions[1].Score != 85 {
+		t.Fatalf("unexpected dimensions: %+v", got.Dimensions)
+	}
+}
