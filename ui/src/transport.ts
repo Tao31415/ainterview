@@ -9,6 +9,7 @@ export type FrameType =
   | "session.idle"
   | "llm.delta"
   | "llm.done"
+  | "barge-in"
   | "error";
 
 export interface Envelope {

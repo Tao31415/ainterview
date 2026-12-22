@@ -62,6 +62,11 @@ export default function App() {
     return text;
   }, [events]);
 
+  const bargeInCount = useMemo(
+    () => events.filter((env) => env.type === "barge-in").length,
+    [events],
+  );
+
   return (
     <main className="container">
       <h1>AI 面试机</h1>
@@ -90,6 +95,9 @@ export default function App() {
       <button type="button" onClick={stopAudio}>
         关闭麦克风
       </button>
+      <p data-testid="barge-in">
+        打断触发：{bargeInCount > 0 ? `已触发 ${bargeInCount} 次` : "无"}
+      </p>
 
       <h2>对话</h2>
       <input
