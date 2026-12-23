@@ -29,6 +29,10 @@ Core 启动时读取 `config.yaml`（可用 `CORE_CONFIG` 指定路径），示�
 
 UI 需要支持 WebCodecs `AudioEncoder`/`AudioDecoder` 的浏览器（Chrome/Edge/Firefox 130+、Safari 26+）；不支持时界面会提示。
 
+### 评分
+
+会话结束（`session.end`）后 Core 异步评分并写回 SQLite，通过 WebSocket `score.result` 推送；`GET /score` 返回最近一场已结束会话的最新评分（无评分返回 404）。UI 展示总分与各维度分，并可通过 `score.rerun` 重评最近一场已结束会话（使用 Core 启动时加载的模型与 rubric）。
+
 ### UI 进程
 
 ```bash
