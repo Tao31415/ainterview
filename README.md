@@ -27,7 +27,7 @@ Core 启动时读取 `config.yaml`（可用 `CORE_CONFIG` 指定路径），示�
 
 UI 的配置面板只读展示以上全部模型段与面试约束，API Key 仅显示是否已配置，修改配置后需重启 Core 生效。
 
-语音链路：浏览器以 WebCodecs 将麦克风编码为 Opus（48kHz 单声道、20ms 帧、24kbps）上行，Core 解码为 16kHz PCM 后经 VAD 判停 → ASR 整句转录（PCM 封装为 WAV）→ LLM 流式回复 → TTS 合成 PCM 按 `tts.sample_rate` 重采样并编码 Opus 下行播放；`chat.send` 文本输入复用同一 LLM + TTS 响应链路。
+语音链路：浏览器以 WebCodecs 将麦克风编码为 Opus（48kHz 单声道、20ms 帧、24kbps）上行，Core 解码为 16kHz PCM 后经 VAD 判停 → ASR 整句转录（PCM 封装为 WAV）→ LLM 流式回复 → TTS 流式读取 PCM 分块、按 `tts.sample_rate` 增量重采样并编码 Opus 逐包下行播放；`chat.send` 文本输入复用同一 LLM + TTS 响应链路。
 
 UI 需要支持 WebCodecs `AudioEncoder`/`AudioDecoder` 的浏览器（Chrome/Edge/Firefox 130+、Safari 26+）；不支持时界面会提示。
 
