@@ -9,6 +9,7 @@ import (
 
 	"github.com/Tao31415/ainterview/core/internal/config"
 	"github.com/Tao31415/ainterview/core/internal/interview"
+	"github.com/Tao31415/ainterview/core/internal/storage"
 )
 
 func TestConfigHandlerRedactsAPIKey(t *testing.T) {
@@ -75,5 +76,49 @@ func TestConfigHandlerReportsMissingAPIKey(t *testing.T) {
 
 	if !strings.Contains(rec.Body.String(), `"api_key_set":false`) {
 		t.Fatalf("expected api_key_set=false, got %s", rec.Body.String())
+	}
+}
+
+func TestScoreHandlerReturnsLatestScore(t *testing.T) {
+	dir := t.TempDir()
+	store, err := storage.NewStore(dir+"/test.db", dir+"/audio")
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	req := httptest.NewRequest(http.MethodGet, "/score", nil)
+	rec := httptest.NewRecorder()
+	scoreHandler(store)(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 with no score, got %d", rec.Code)
+	}
+
+	if err := store.SaveScore(storage.Score{
+		SessionID: "s1",
+		Overall:   88,
+		Dimensions: []storage.DimensionScore{
+			{Name: "depth", Score: 90},
+			{Name: "clarity", Score: 85},
+		},
+	}); err != nil {
+		t.Fatalf("SaveScore: %v", err)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/score", nil)
+	rec = httptest.NewRecorder()
+	scoreHandler(store)(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var got scoreResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode score: %v", err)
+	}
+	if got.SessionID != "s1" || got.Overall != 88 || len(got.Dimensions) != 2 {
+		t.Fatalf("unexpected score response: %+v", got)
+	}
+	if got.Dimensions[0].Name != "depth" || got.Dimensions[0].Score != 90 || got.CreatedAt == 0 {
+		t.Fatalf("unexpected score details: %+v", got)
 	}
 }

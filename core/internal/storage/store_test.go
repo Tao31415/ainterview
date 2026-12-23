@@ -97,3 +97,75 @@ func TestStoreSaveAndReadScore(t *testing.T) {
 		t.Fatalf("unexpected dimensions: %+v", got.Dimensions)
 	}
 }
+
+func TestStoreScoreRerunReplacesLatest(t *testing.T) {
+	s := newTestStore(t)
+	id, err := s.StartSession()
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	if err := s.SaveScore(Score{
+		SessionID: id,
+		Overall:   70,
+		Dimensions: []DimensionScore{
+			{Name: "depth", Score: 70},
+			{Name: "clarity", Score: 70},
+		},
+	}); err != nil {
+		t.Fatalf("first SaveScore: %v", err)
+	}
+	if err := s.SaveScore(Score{
+		SessionID: id,
+		Overall:   90,
+		Dimensions: []DimensionScore{
+			{Name: "depth", Score: 92},
+			{Name: "clarity", Score: 88},
+		},
+	}); err != nil {
+		t.Fatalf("second SaveScore: %v", err)
+	}
+
+	got, err := s.Score(id)
+	if err != nil {
+		t.Fatalf("Score: %v", err)
+	}
+	if got.Overall != 90 {
+		t.Fatalf("expected latest overall 90, got %+v", got)
+	}
+	if len(got.Dimensions) != 2 || got.Dimensions[0].Score != 92 || got.Dimensions[1].Score != 88 {
+		t.Fatalf("expected only latest dimensions, got %+v", got.Dimensions)
+	}
+
+	latest, err := s.LatestScore()
+	if err != nil {
+		t.Fatalf("LatestScore: %v", err)
+	}
+	if latest.SessionID != id || latest.Overall != 90 {
+		t.Fatalf("unexpected latest score: %+v", latest)
+	}
+}
+
+func TestStoreLatestScoreAndEndedSession(t *testing.T) {
+	s := newTestStore(t)
+	if sc, err := s.LatestScore(); err != nil || sc.SessionID != "" {
+		t.Fatalf("expected empty latest score, got %+v err=%v", sc, err)
+	}
+	if id, err := s.LatestEndedSessionID(); err != nil || id != "" {
+		t.Fatalf("expected no ended session, got %q err=%v", id, err)
+	}
+
+	id, err := s.StartSession()
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	if err := s.EndSession(); err != nil {
+		t.Fatalf("EndSession: %v", err)
+	}
+	got, err := s.LatestEndedSessionID()
+	if err != nil {
+		t.Fatalf("LatestEndedSessionID: %v", err)
+	}
+	if got != id {
+		t.Fatalf("expected latest ended session %q, got %q", id, got)
+	}
+}

@@ -211,6 +211,19 @@ func (s *Store) SaveScore(score Score) error {
 	defer tx.Rollback()
 
 	if _, err := tx.Exec(
+		`DELETE FROM dimension_scores WHERE session_id = ?`,
+		score.SessionID,
+	); err != nil {
+		return fmt.Errorf("clear old dimension scores: %w", err)
+	}
+	if _, err := tx.Exec(
+		`DELETE FROM scores WHERE session_id = ?`,
+		score.SessionID,
+	); err != nil {
+		return fmt.Errorf("clear old score: %w", err)
+	}
+
+	if _, err := tx.Exec(
 		`INSERT INTO scores (session_id, overall, created_at) VALUES (?, ?, ?)`,
 		score.SessionID, score.Overall, time.Now().UnixMilli(),
 	); err != nil {
@@ -260,4 +273,36 @@ func (s *Store) Score(sessionID string) (Score, error) {
 		sc.Dimensions = append(sc.Dimensions, d)
 	}
 	return sc, rows.Err()
+}
+
+// LatestScore returns the most recently saved score across all sessions, or a
+// zero Score when nothing has been scored yet.
+func (s *Store) LatestScore() (Score, error) {
+	var sessionID string
+	err := s.db.QueryRow(
+		`SELECT session_id FROM scores ORDER BY id DESC LIMIT 1`,
+	).Scan(&sessionID)
+	if err == sql.ErrNoRows {
+		return Score{}, nil
+	}
+	if err != nil {
+		return Score{}, fmt.Errorf("query latest score: %w", err)
+	}
+	return s.Score(sessionID)
+}
+
+// LatestEndedSessionID returns the ID of the most recently ended session, or
+// "" when no session has ended yet.
+func (s *Store) LatestEndedSessionID() (string, error) {
+	var id string
+	err := s.db.QueryRow(
+		`SELECT id FROM sessions WHERE ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT 1`,
+	).Scan(&id)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("query latest ended session: %w", err)
+	}
+	return id, nil
 }
