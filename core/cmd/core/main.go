@@ -85,26 +85,54 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 // configHandler returns the current configuration for display in the UI. The
 // API key itself is never sent to the client, only whether one is configured.
 func configHandler(cfg *config.Config) http.HandlerFunc {
-	type llmView struct {
+	type providerView struct {
 		Provider  string `json:"provider"`
 		BaseURL   string `json:"base_url"`
 		Model     string `json:"model"`
 		APIKeySet bool   `json:"api_key_set"`
 	}
+	type ttsView struct {
+		Provider   string `json:"provider"`
+		BaseURL    string `json:"base_url"`
+		Model      string `json:"model"`
+		APIKeySet  bool   `json:"api_key_set"`
+		Voice      string `json:"voice"`
+		Format     string `json:"format"`
+		SampleRate int    `json:"sample_rate"`
+	}
 	type view struct {
-		LLM       llmView              `json:"llm"`
+		LLM       providerView         `json:"llm"`
+		ASR       providerView         `json:"asr"`
+		TTS       ttsView              `json:"tts"`
+		VAD       config.VADConfig     `json:"vad"`
 		Interview interview.Constraint `json:"interview"`
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(view{
-			LLM: llmView{
+			LLM: providerView{
 				Provider:  cfg.LLM.Provider,
 				BaseURL:   cfg.LLM.BaseURL,
 				Model:     cfg.LLM.Model,
 				APIKeySet: cfg.LLM.APIKey != "",
 			},
+			ASR: providerView{
+				Provider:  cfg.ASR.Provider,
+				BaseURL:   cfg.ASR.BaseURL,
+				Model:     cfg.ASR.Model,
+				APIKeySet: cfg.ASR.APIKey != "",
+			},
+			TTS: ttsView{
+				Provider:   cfg.TTS.Provider,
+				BaseURL:    cfg.TTS.BaseURL,
+				Model:      cfg.TTS.Model,
+				APIKeySet:  cfg.TTS.APIKey != "",
+				Voice:      cfg.TTS.Voice,
+				Format:     cfg.TTS.Format,
+				SampleRate: cfg.TTS.SampleRate,
+			},
+			VAD:       cfg.VAD,
 			Interview: cfg.Interview,
 		})
 	}

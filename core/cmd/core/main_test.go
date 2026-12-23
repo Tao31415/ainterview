@@ -20,6 +20,26 @@ func TestConfigHandlerRedactsAPIKey(t *testing.T) {
 			Model:    "gpt-4o-mini",
 			APIKey:   "sk-super-secret",
 		},
+		ASR: config.ASRConfig{
+			Provider: "openai",
+			BaseURL:  "https://asr.example.com/v1",
+			Model:    "whisper-1",
+			APIKey:   "sk-asr-secret",
+		},
+		TTS: config.TTSConfig{
+			Provider:   "openai",
+			BaseURL:    "https://tts.example.com/v1",
+			Model:      "tts-1",
+			APIKey:     "sk-tts-secret",
+			Voice:      "alloy",
+			Format:     "pcm",
+			SampleRate: 24000,
+		},
+		VAD: config.VADConfig{
+			Threshold:  600,
+			SilenceMS:  700,
+			SampleRate: 16000,
+		},
 		Interview: interview.Constraint{
 			Persona: "You are a senior interviewer.",
 			Rubric: []interview.RubricDimension{
@@ -39,6 +59,9 @@ func TestConfigHandlerRedactsAPIKey(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "sk-super-secret") {
 		t.Fatalf("response leaked api key: %s", rec.Body.String())
 	}
+	if strings.Contains(rec.Body.String(), "sk-asr-secret") || strings.Contains(rec.Body.String(), "sk-tts-secret") {
+		t.Fatalf("response leaked asr/tts api key: %s", rec.Body.String())
+	}
 
 	var got struct {
 		LLM struct {
@@ -48,6 +71,23 @@ func TestConfigHandlerRedactsAPIKey(t *testing.T) {
 			APIKeySet bool   `json:"api_key_set"`
 			APIKey    string `json:"api_key"`
 		} `json:"llm"`
+		ASR struct {
+			Provider  string `json:"provider"`
+			BaseURL   string `json:"base_url"`
+			Model     string `json:"model"`
+			APIKeySet bool   `json:"api_key_set"`
+			APIKey    string `json:"api_key"`
+		} `json:"asr"`
+		TTS struct {
+			Provider   string `json:"provider"`
+			BaseURL    string `json:"base_url"`
+			Model      string `json:"model"`
+			APIKeySet  bool   `json:"api_key_set"`
+			Voice      string `json:"voice"`
+			Format     string `json:"format"`
+			SampleRate int    `json:"sample_rate"`
+		} `json:"tts"`
+		VAD       config.VADConfig     `json:"vad"`
 		Interview interview.Constraint `json:"interview"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
@@ -61,6 +101,15 @@ func TestConfigHandlerRedactsAPIKey(t *testing.T) {
 	}
 	if got.LLM.APIKey != "" {
 		t.Fatalf("expected empty api_key, got %q", got.LLM.APIKey)
+	}
+	if got.ASR.Provider != "openai" || got.ASR.BaseURL != "https://asr.example.com/v1" || got.ASR.Model != "whisper-1" || !got.ASR.APIKeySet || got.ASR.APIKey != "" {
+		t.Fatalf("unexpected asr view: %+v", got.ASR)
+	}
+	if got.TTS.Provider != "openai" || got.TTS.Voice != "alloy" || got.TTS.Format != "pcm" || got.TTS.SampleRate != 24000 || !got.TTS.APIKeySet {
+		t.Fatalf("unexpected tts view: %+v", got.TTS)
+	}
+	if got.VAD.Threshold != 600 || got.VAD.SilenceMS != 700 || got.VAD.SampleRate != 16000 {
+		t.Fatalf("unexpected vad view: %+v", got.VAD)
 	}
 	if got.Interview.Persona != "You are a senior interviewer." || len(got.Interview.Rubric) != 1 || len(got.Interview.QuestionBank) != 1 {
 		t.Fatalf("unexpected interview view: %+v", got.Interview)
@@ -76,6 +125,20 @@ func TestConfigHandlerReportsMissingAPIKey(t *testing.T) {
 
 	if !strings.Contains(rec.Body.String(), `"api_key_set":false`) {
 		t.Fatalf("expected api_key_set=false, got %s", rec.Body.String())
+	}
+	var got struct {
+		ASR struct {
+			APIKeySet bool `json:"api_key_set"`
+		} `json:"asr"`
+		TTS struct {
+			APIKeySet bool `json:"api_key_set"`
+		} `json:"tts"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode config: %v", err)
+	}
+	if got.ASR.APIKeySet || got.TTS.APIKeySet {
+		t.Fatalf("expected asr/tts api_key_set=false, got %+v", got)
 	}
 }
 
