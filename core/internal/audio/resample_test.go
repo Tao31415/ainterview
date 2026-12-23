@@ -35,3 +35,39 @@ func TestResampleLinearNoopSameRate(t *testing.T) {
 		t.Fatalf("expected unchanged PCM, got %v", out)
 	}
 }
+
+func TestStreamResamplerMatchesWhole(t *testing.T) {
+	in := sinePCM(2400, 24000, 440)
+	resampler := NewStreamResampler(24000, 48000)
+	var got []byte
+	for _, chunk := range [][]byte{in[:900], in[900:2300], in[2300:]} {
+		got = append(got, resampler.Feed(chunk)...)
+	}
+	got = append(got, resampler.Flush()...)
+	want := ResampleLinear(in, 24000, 48000)
+	if len(got) != len(want) {
+		t.Fatalf("expected %d bytes, got %d", len(want), len(got))
+	}
+	for i := 0; i+1 < len(want); i += 2 {
+		g := int16(binary.LittleEndian.Uint16(got[i:]))
+		w := int16(binary.LittleEndian.Uint16(want[i:]))
+		diff := int(g) - int(w)
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff > 2 {
+			t.Fatalf("sample %d mismatch: got %d want %d", i/2, g, w)
+		}
+	}
+}
+
+func TestStreamResamplerSameRate(t *testing.T) {
+	in := []byte{0x01, 0x02, 0x03, 0x04}
+	r := NewStreamResampler(48000, 48000)
+	if got := r.Feed(in); string(got) != string(in) {
+		t.Fatalf("expected passthrough, got %v", got)
+	}
+	if got := r.Flush(); len(got) != 0 {
+		t.Fatalf("expected empty flush, got %v", got)
+	}
+}

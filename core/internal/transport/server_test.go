@@ -880,3 +880,71 @@ func TestTransportBargeInCancelsInFlightTTS(t *testing.T) {
 		t.Fatalf("timed out waiting for TTS cancellation")
 	}
 }
+
+type gatedStreamingTTS struct {
+	started chan struct{}
+	proceed chan struct{}
+}
+
+func (g *gatedStreamingTTS) Synthesize(_ context.Context, _ string) ([]byte, error) {
+	return nil, nil
+}
+
+func (g *gatedStreamingTTS) StreamSynthesize(ctx context.Context, _ string, onChunk func([]byte) error) error {
+	const samples = 960 // 40ms at 24kHz; enough for the first 20ms Opus frame after resampler latency
+	pcm := make([]byte, samples*2)
+	for i := 0; i < samples; i++ {
+		v := int16(12000 * math.Sin(2*math.Pi*440*float64(i)/24000))
+		binary.LittleEndian.PutUint16(pcm[i*2:], uint16(v))
+	}
+	if err := onChunk(pcm); err != nil {
+		return err
+	}
+	close(g.started)
+	select {
+	case <-g.proceed:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestTransportStreamsTTSBeforeCompletion(t *testing.T) {
+	tts := &gatedStreamingTTS{started: make(chan struct{}), proceed: make(chan struct{})}
+	store := newTestStore(t)
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, tts, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	t.Cleanup(srv.Close)
+
+	url := "ws" + srv.URL[len("http"):] + "/ws"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
+	_ = readEnvelope(t, conn) // hello
+
+	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "hi"}})
+	for {
+		if env := readEnvelope(t, conn); env.Type == FrameLLMEnd {
+			break
+		}
+	}
+
+	// The first Opus packet must arrive while TTS is still blocked mid-stream.
+	_, data, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read streamed audio: %v", err)
+	}
+	pcm := decodeOpusPacket(t, data, audio.OpusSampleRate)
+	if len(pcm) != audio.OpusFrameSamples*2 {
+		t.Fatalf("expected one 20ms Opus frame, got %d bytes", len(pcm))
+	}
+	select {
+	case <-tts.started:
+	default:
+		t.Fatalf("expected TTS stream to be in progress when packet arrived")
+	}
+	close(tts.proceed)
+}

@@ -74,3 +74,36 @@ func TestOpusEncoderRejectsOddPCM(t *testing.T) {
 		t.Fatalf("expected error for odd PCM length")
 	}
 }
+
+func TestOpusStreamEncoderEmitsFramesIncrementally(t *testing.T) {
+	enc, err := NewOpusStreamEncoder()
+	if err != nil {
+		t.Fatalf("NewOpusStreamEncoder: %v", err)
+	}
+	frame := sinePCM(OpusFrameSamples, OpusSampleRate, 440)
+
+	packets, err := enc.Feed(frame[:960])
+	if err != nil {
+		t.Fatalf("Feed half: %v", err)
+	}
+	if len(packets) != 0 {
+		t.Fatalf("expected no packet for half frame, got %d", len(packets))
+	}
+	packets, err = enc.Feed(frame[960:])
+	if err != nil {
+		t.Fatalf("Feed rest: %v", err)
+	}
+	if len(packets) != 1 || len(packets[0]) == 0 {
+		t.Fatalf("expected one Opus packet, got %d", len(packets))
+	}
+	if _, err := enc.Feed(frame[:480]); err != nil {
+		t.Fatalf("Feed partial: %v", err)
+	}
+	packets, err = enc.Flush()
+	if err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if len(packets) != 1 {
+		t.Fatalf("expected one flushed packet, got %d", len(packets))
+	}
+}
