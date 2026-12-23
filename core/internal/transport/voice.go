@@ -168,6 +168,12 @@ func (v *voicePipeline) respond(ctx context.Context, userText string) {
 	_ = v.store.SaveMessage("assistant", response.String())
 	v.writeEnv(ctx, Envelope{Type: FrameLLMEnd})
 
+	if streamer, ok := v.tts.(model.StreamingTTS); ok {
+		if err := v.streamTTS(ctx, streamer, response.String()); err != nil {
+			v.fail(ctx, err)
+		}
+		return
+	}
 	audioData, err := v.tts.Synthesize(ctx, response.String())
 	if err != nil {
 		v.fail(ctx, err)
@@ -190,6 +196,51 @@ func (v *voicePipeline) respond(ctx context.Context, userText string) {
 			return
 		}
 	}
+}
+
+// streamTTS incrementally resamples and Opus-encodes TTS audio chunks as they
+// arrive from the provider, writing each 20ms packet to the downlink.
+func (v *voicePipeline) streamTTS(ctx context.Context, streamer model.StreamingTTS, text string) error {
+	resampler := audio.NewStreamResampler(v.ttsSampleRate, audio.OpusSampleRate)
+	encoder, err := audio.NewOpusStreamEncoder()
+	if err != nil {
+		return err
+	}
+	writePackets := func(packets [][]byte) error {
+		for _, packet := range packets {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err := v.writeBinary(ctx, packet); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := streamer.StreamSynthesize(ctx, text, func(chunk []byte) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		packets, err := encoder.Feed(resampler.Feed(chunk))
+		if err != nil {
+			return err
+		}
+		return writePackets(packets)
+	}); err != nil {
+		return err
+	}
+	packets, err := encoder.Feed(resampler.Flush())
+	if err != nil {
+		return err
+	}
+	if err := writePackets(packets); err != nil {
+		return err
+	}
+	packets, err = encoder.Flush()
+	if err != nil {
+		return err
+	}
+	return writePackets(packets)
 }
 
 // fail reports an error unless the context was cancelled by a barge-in.
