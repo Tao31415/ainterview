@@ -54,6 +54,7 @@ export default function App() {
   const audioPipeRef = useRef<AudioPipe | null>(null);
   const sendBinaryRef = useRef<(data: ArrayBuffer) => void>(() => {});
   const [message, setMessage] = useState("");
+  const [audioError, setAudioError] = useState<string | null>(null);
   const [transcript, setTranscript] = useState<Turn[]>([]);
   const processedRef = useRef(0);
   const turnIdRef = useRef(0);
@@ -73,7 +74,12 @@ export default function App() {
   }
 
   async function startAudio() {
-    await getAudioPipe().start();
+    try {
+      setAudioError(null);
+      await getAudioPipe().start();
+    } catch (err) {
+      setAudioError(err instanceof Error ? err.message : String(err));
+    }
   }
 
   function stopAudio() {
@@ -177,6 +183,11 @@ export default function App() {
       <p data-testid="barge-in">
         打断触发：{bargeInCount > 0 ? `已触发 ${bargeInCount} 次` : "无"}
       </p>
+      {audioError ? (
+        <p className="error" data-testid="audio-error">
+          {audioError}
+        </p>
+      ) : null}
 
       <h2>对话</h2>
       <input
