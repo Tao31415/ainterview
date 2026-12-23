@@ -98,8 +98,10 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 		if err := s.store.EndSession(); err != nil {
 			log.Printf("transport: end session storage: %v", err)
 		}
-		go s.runScoring(sessionID)
 		_ = v.writeEnv(ctx, Envelope{Type: FrameSessionIdle})
+		go s.runScoring(sessionID, v)
+	case FrameScoreRerun:
+		s.handleScoreRerun(ctx, v)
 	case FrameChatSend:
 		s.handleChat(ctx, v, env)
 	default:
@@ -108,6 +110,34 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 			Data: ErrorPayload{Message: "unknown frame type: " + string(env.Type)},
 		})
 	}
+}
+
+// handleScoreRerun re-scores the most recently ended session using the current
+// scorer configuration.
+func (s *Server) handleScoreRerun(ctx context.Context, v *voicePipeline) {
+	if s.scorer == nil {
+		_ = v.writeEnv(ctx, Envelope{
+			Type: FrameError,
+			Data: ErrorPayload{Message: "scoring is not configured"},
+		})
+		return
+	}
+	sessionID, err := s.store.LatestEndedSessionID()
+	if err != nil {
+		_ = v.writeEnv(ctx, Envelope{
+			Type: FrameError,
+			Data: ErrorPayload{Message: err.Error()},
+		})
+		return
+	}
+	if sessionID == "" {
+		_ = v.writeEnv(ctx, Envelope{
+			Type: FrameError,
+			Data: ErrorPayload{Message: "no ended session to score"},
+		})
+		return
+	}
+	go s.runScoring(sessionID, v)
 }
 
 // handleChat handles a chat.send text frame by driving the shared response
@@ -135,8 +165,9 @@ func toModelMessages(messages []session.Message) []model.Message {
 }
 
 // runScoring scores a finished session asynchronously: it reads the persisted
-// transcript, scores it against the rubric, and writes the result back.
-func (s *Server) runScoring(sessionID string) {
+// transcript, scores it against the rubric, writes the result back, and pushes
+// a score.result event to the UI.
+func (s *Server) runScoring(sessionID string, v *voicePipeline) {
 	if sessionID == "" || s.scorer == nil {
 		return
 	}
@@ -145,16 +176,48 @@ func (s *Server) runScoring(sessionID string) {
 
 	msgs, err := s.store.Messages(sessionID)
 	if err != nil {
-		log.Printf("transport: scoring read messages: %v", err)
+		s.reportScoreError(v, err)
 		return
 	}
 	score, err := s.scorer.Score(ctx, sessionID, msgs)
 	if err != nil {
-		log.Printf("transport: scoring: %v", err)
+		s.reportScoreError(v, err)
 		return
 	}
+	score.CreatedAt = time.Now()
 	if err := s.store.SaveScore(score); err != nil {
-		log.Printf("transport: save score: %v", err)
+		s.reportScoreError(v, err)
+		return
+	}
+	if v != nil {
+		_ = v.writeEnv(context.Background(), Envelope{
+			Type: FrameScoreResult,
+			Data: scoreResultData(score),
+		})
+	}
+}
+
+// reportScoreError logs a scoring failure and notifies the UI.
+func (s *Server) reportScoreError(v *voicePipeline, err error) {
+	log.Printf("transport: scoring: %v", err)
+	if v != nil {
+		_ = v.writeEnv(context.Background(), Envelope{
+			Type: FrameError,
+			Data: ErrorPayload{Message: "scoring failed: " + err.Error()},
+		})
+	}
+}
+
+func scoreResultData(score storage.Score) ScoreResultData {
+	dims := make([]ScoreDimensionData, 0, len(score.Dimensions))
+	for _, d := range score.Dimensions {
+		dims = append(dims, ScoreDimensionData{Name: d.Name, Score: d.Score})
+	}
+	return ScoreResultData{
+		SessionID:  score.SessionID,
+		Overall:    score.Overall,
+		Dimensions: dims,
+		CreatedAt:  score.CreatedAt.UnixMilli(),
 	}
 }
 

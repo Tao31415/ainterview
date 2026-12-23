@@ -8,6 +8,7 @@ const (
 	FrameSessionStart FrameType = "session.start"
 	FrameSessionEnd   FrameType = "session.end"
 	FrameChatSend     FrameType = "chat.send"
+	FrameScoreRerun   FrameType = "score.rerun"
 )
 
 // Events sent from the Core to the UI.
@@ -17,7 +18,8 @@ const (
 	FrameSessionIdle   FrameType = "session.idle"
 	FrameLLMDelta      FrameType = "llm.delta"
 	FrameLLMEnd        FrameType = "llm.done"
-	FrameAsrResult    FrameType = "asr.result"
+	FrameAsrResult     FrameType = "asr.result"
+	FrameScoreResult   FrameType = "score.result"
 	FrameBargeIn       FrameType = "barge-in"
 	FrameError         FrameType = "error"
 )
@@ -56,9 +58,24 @@ type AsrResultData struct {
 	Text string `json:"text"`
 }
 
+// ScoreDimensionData is one rubric dimension in a score.result event.
+type ScoreDimensionData struct {
+	Name  string  `json:"name"`
+	Score float64 `json:"score"`
+}
+
+// ScoreResultData is the payload of a score.result event (a completed scoring
+// run for a session).
+type ScoreResultData struct {
+	SessionID  string               `json:"session_id"`
+	Overall    float64              `json:"overall"`
+	Dimensions []ScoreDimensionData `json:"dimensions"`
+	CreatedAt  int64                `json:"created_at"`
+}
+
 // Session status values.
 const (
-	StatusIdle    = "idle"
-	StatusActive  = "active"
-	StatusEnded   = "ended"
+	StatusIdle   = "idle"
+	StatusActive = "active"
+	StatusEnded  = "ended"
 )
