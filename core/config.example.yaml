@@ -1,11 +1,36 @@
 # ainterview Core configuration.
 # Sensitive values (api_key) can be overridden by environment variables:
 #   LLM_API_KEY, LLM_BASE_URL, LLM_MODEL
+#   ASR_API_KEY, ASR_BASE_URL, ASR_MODEL
+#   TTS_API_KEY, TTS_BASE_URL, TTS_MODEL
 llm:
   provider: openai
   base_url: https://api.openai.com/v1
   model: gpt-4o-mini
   api_key: ""
+
+# ASR (speech-to-text): OpenAI-compatible /v1/audio/transcriptions.
+asr:
+  provider: openai
+  base_url: https://api.openai.com/v1
+  model: whisper-1
+  api_key: ""
+
+# TTS (text-to-speech): OpenAI-compatible /v1/audio/speech.
+tts:
+  provider: openai
+  base_url: https://api.openai.com/v1
+  model: tts-1
+  voice: alloy
+  format: pcm
+  api_key: ""
+
+# Locally-embedded energy VAD. silence_ms is the trailing silence that ends
+# an utterance; sample_rate is the rate of the uplink PCM used for WAV wrapping.
+vad:
+  threshold: 500
+  silence_ms: 600
+  sample_rate: 16000
 
 # Interview constraint: persona prompt plus structured rubric and question
 # bank (ADR 0005, ADR 0013). Applied as the LLM system prompt.
