@@ -32,6 +32,8 @@ func main() {
 		cfg = config.Default()
 	}
 	llm := model.NewLLMClient(cfg.LLM)
+	asr := model.NewASRClient(cfg.ASR)
+	tts := model.NewTTSClient(cfg.TTS)
 	sess := session.NewSession(0)
 	scorer := analysis.NewScorer(llm, cfg.Interview.Rubric)
 	store, err := storage.NewStore(
@@ -46,7 +48,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", healthHandler)
 	mux.HandleFunc("/config", configHandler(cfg))
-	mux.HandleFunc("/ws", transport.NewServer(llm, sess, store, cfg.Interview, scorer).Handle)
+	mux.HandleFunc("/ws", transport.NewServer(llm, asr, tts, sess, store, cfg.Interview, scorer, cfg.VAD).Handle)
 
 	srv := &http.Server{
 		Addr:              addr,

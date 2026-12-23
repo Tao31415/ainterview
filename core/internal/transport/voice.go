@@ -1,0 +1,175 @@
+package transport
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"sync"
+
+	"github.com/coder/websocket"
+
+	"github.com/Tao31415/ainterview/core/internal/audio"
+	"github.com/Tao31415/ainterview/core/internal/config"
+	"github.com/Tao31415/ainterview/core/internal/interview"
+	"github.com/Tao31415/ainterview/core/internal/model"
+	"github.com/Tao31415/ainterview/core/internal/session"
+	"github.com/Tao31415/ainterview/core/internal/storage"
+)
+
+// voicePipeline orchestrates the speech path for a single connection: uplink
+// PCM is segmented by VAD, each completed utterance is transcribed by ASR, the
+// transcript drives the LLM, and the reply is synthesized by TTS for downlink
+// playback (ADR 0008, 0015, 0016).
+type voicePipeline struct {
+	conn       *websocket.Conn
+	writeMu    sync.Mutex
+	segmenter  *audio.Segmenter
+	sampleRate int
+	asr        model.ASR
+	llm        model.LLM
+	tts        model.TTS
+	sess       *session.Session
+	store      *storage.Store
+	constraint interview.Constraint
+	respCancel context.CancelFunc
+	respDone   chan struct{}
+}
+
+func newVoicePipeline(
+	conn *websocket.Conn,
+	asr model.ASR,
+	tts model.TTS,
+	llm model.LLM,
+	sess *session.Session,
+	store *storage.Store,
+	constraint interview.Constraint,
+	vadCfg config.VADConfig,
+) *voicePipeline {
+	return &voicePipeline{
+		conn:       conn,
+		segmenter:  audio.NewSegmenter(vadCfg),
+		sampleRate: vadCfg.SampleRate,
+		asr:        asr,
+		tts:        tts,
+		llm:        llm,
+		sess:       sess,
+		store:      store,
+		constraint: constraint,
+	}
+}
+
+// feed handles one uplink PCM chunk: it feeds the segmenter, emits barge-in on
+// speech onset, and starts a response when an utterance completes.
+func (v *voicePipeline) feed(ctx context.Context, chunk []byte) {
+	onset, utterance := v.segmenter.Append(chunk)
+	if onset {
+		v.bargeIn()
+	}
+	if len(utterance) > 0 {
+		v.startResponse(ctx, utterance)
+	}
+}
+
+// bargeIn stops any in-flight response (cancelling TTS synthesis) and signals
+// the UI to stop playback (ADR 0004).
+func (v *voicePipeline) bargeIn() {
+	v.cancelResponse()
+	v.writeEnv(context.Background(), Envelope{Type: FrameBargeIn})
+}
+
+// startResponse runs the ASR → LLM → TTS chain for a completed utterance in a
+// goroutine so the read loop keeps feeding audio.
+func (v *voicePipeline) startResponse(ctx context.Context, pcm []byte) {
+	v.cancelResponse()
+	respCtx, cancel := context.WithCancel(ctx)
+	v.respCancel = cancel
+	v.respDone = make(chan struct{})
+	go func() {
+		defer close(v.respDone)
+		v.processUtterance(respCtx, pcm)
+	}()
+}
+
+// cancelResponse cancels and waits for the in-flight response to finish.
+func (v *voicePipeline) cancelResponse() {
+	if v.respCancel != nil {
+		v.respCancel()
+		<-v.respDone
+		v.respCancel = nil
+		v.respDone = nil
+	}
+}
+
+// processUtterance transcribes a completed utterance and drives the response.
+func (v *voicePipeline) processUtterance(ctx context.Context, pcm []byte) {
+	wav := audio.EncodeWAV(pcm, v.sampleRate)
+	text, err := v.asr.Transcribe(ctx, wav)
+	if err != nil {
+		v.fail(ctx, err)
+		return
+	}
+	v.writeEnv(ctx, Envelope{Type: FrameAsrResult, Data: AsrResultData{Text: text}})
+	v.respond(ctx, text)
+}
+
+// respond takes a user text turn, drives the LLM, and synthesizes the reply
+// for downlink playback. Shared by the ASR path and the text chat.send path.
+func (v *voicePipeline) respond(ctx context.Context, userText string) {
+	v.sess.AddMessage("user", userText)
+	_ = v.store.SaveMessage("user", userText)
+	conv := v.sess.BuildContext()
+	system := v.constraint.SystemPrompt()
+	if conv.Summary != "" {
+		system += "\n\nConversation summary:\n" + conv.Summary
+	}
+
+	var response strings.Builder
+	err := v.llm.StreamChat(ctx, system, toModelMessages(conv.Messages), func(delta string) error {
+		response.WriteString(delta)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return v.writeEnv(ctx, Envelope{Type: FrameLLMDelta, Data: LLMDeltaData{Text: delta}})
+	})
+	if err != nil {
+		v.fail(ctx, err)
+		return
+	}
+	v.sess.AddMessage("assistant", response.String())
+	_ = v.store.SaveMessage("assistant", response.String())
+	v.writeEnv(ctx, Envelope{Type: FrameLLMEnd})
+
+	audioData, err := v.tts.Synthesize(ctx, response.String())
+	if err != nil {
+		v.fail(ctx, err)
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	_ = v.writeBinary(ctx, audioData)
+}
+
+// fail reports an error unless the context was cancelled by a barge-in.
+func (v *voicePipeline) fail(ctx context.Context, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	v.writeEnv(ctx, Envelope{Type: FrameError, Data: ErrorPayload{Message: err.Error()}})
+}
+
+func (v *voicePipeline) writeEnv(ctx context.Context, env Envelope) error {
+	data, err := json.Marshal(env)
+	if err != nil {
+		return err
+	}
+	v.writeMu.Lock()
+	defer v.writeMu.Unlock()
+	return v.conn.Write(ctx, websocket.MessageText, data)
+}
+
+func (v *voicePipeline) writeBinary(ctx context.Context, data []byte) error {
+	v.writeMu.Lock()
+	defer v.writeMu.Unlock()
+	return v.conn.Write(ctx, websocket.MessageBinary, data)
+}

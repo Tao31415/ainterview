@@ -5,13 +5,12 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/coder/websocket"
 
 	"github.com/Tao31415/ainterview/core/internal/analysis"
-	"github.com/Tao31415/ainterview/core/internal/audio"
+	"github.com/Tao31415/ainterview/core/internal/config"
 	"github.com/Tao31415/ainterview/core/internal/interview"
 	"github.com/Tao31415/ainterview/core/internal/model"
 	"github.com/Tao31415/ainterview/core/internal/session"
@@ -20,17 +19,19 @@ import (
 
 // Server handles WebSocket connections on the duplex channel.
 type Server struct {
-	audio *audio.Pipeline
-	llm   model.LLM
-	sess  *session.Session
-	store *storage.Store
+	llm        model.LLM
+	asr        model.ASR
+	tts        model.TTS
+	sess       *session.Session
+	store      *storage.Store
 	constraint interview.Constraint
-	scorer *analysis.Scorer
+	scorer     *analysis.Scorer
+	vadConfig  config.VADConfig
 }
 
 // NewServer creates a transport server.
-func NewServer(llm model.LLM, sess *session.Session, store *storage.Store, constraint interview.Constraint, scorer *analysis.Scorer) *Server {
-	return &Server{audio: audio.NewPipeline(), llm: llm, sess: sess, store: store, constraint: constraint, scorer: scorer}
+func NewServer(llm model.LLM, asr model.ASR, tts model.TTS, sess *session.Session, store *storage.Store, constraint interview.Constraint, scorer *analysis.Scorer, vadCfg config.VADConfig) *Server {
+	return &Server{llm: llm, asr: asr, tts: tts, sess: sess, store: store, constraint: constraint, scorer: scorer, vadConfig: vadCfg}
 }
 
 // Handle upgrades an HTTP request to a WebSocket connection and serves the
@@ -50,6 +51,7 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		log.Printf("transport: send hello: %v", err)
 		return
 	}
+	v := newVoicePipeline(conn, s.asr, s.tts, s.llm, s.sess, s.store, s.constraint, s.vadConfig)
 
 	for {
 		typ, data, err := conn.Read(ctx)
@@ -58,26 +60,11 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if typ == websocket.MessageBinary {
-			// Audio frames: route through the audio pipeline and send back
-			// the downlink audio.
-			downlink, events := s.audio.Process(ctx, data)
+			// Audio frames: feed the voice pipeline (VAD → ASR → LLM → TTS).
 			if err := s.store.AppendAudio(data); err != nil {
 				log.Printf("transport: persist audio: %v", err)
 			}
-			for _, ev := range events {
-				if ev.Type == audio.EventBargeIn {
-					if err := writeEnvelope(ctx, conn, Envelope{Type: FrameBargeIn}); err != nil {
-						log.Printf("transport: write barge-in: %v", err)
-						return
-					}
-				}
-			}
-			if len(downlink) > 0 {
-				if err := conn.Write(ctx, websocket.MessageBinary, downlink); err != nil {
-					log.Printf("transport: write downlink audio: %v", err)
-					return
-				}
-			}
+			v.feed(ctx, data)
 			continue
 		}
 		var env Envelope
@@ -88,18 +75,18 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 			})
 			continue
 		}
-		s.handleFrame(ctx, conn, env)
+		s.handleFrame(ctx, v, env)
 	}
 }
 
 // handleFrame routes a single control/event frame.
-func (s *Server) handleFrame(ctx context.Context, conn *websocket.Conn, env Envelope) {
+func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope) {
 	switch env.Type {
 	case FrameSessionStart:
 		if _, err := s.store.StartSession(); err != nil {
 			log.Printf("transport: start session storage: %v", err)
 		}
-		_ = writeEnvelope(ctx, conn, Envelope{
+		_ = v.writeEnv(ctx, Envelope{
 			Type: FrameSessionStatus,
 			Data: SessionStatus{Status: StatusActive},
 		})
@@ -110,60 +97,30 @@ func (s *Server) handleFrame(ctx context.Context, conn *websocket.Conn, env Enve
 			log.Printf("transport: end session storage: %v", err)
 		}
 		go s.runScoring(sessionID)
-		_ = writeEnvelope(ctx, conn, Envelope{Type: FrameSessionIdle})
+		_ = v.writeEnv(ctx, Envelope{Type: FrameSessionIdle})
 	case FrameChatSend:
-		s.handleChat(ctx, conn, env)
+		s.handleChat(ctx, v, env)
 	default:
-		_ = writeEnvelope(ctx, conn, Envelope{
+		_ = v.writeEnv(ctx, Envelope{
 			Type: FrameError,
 			Data: ErrorPayload{Message: "unknown frame type: " + string(env.Type)},
 		})
 	}
 }
 
-// handleChat streams an LLM response for a chat.send frame.
-func (s *Server) handleChat(ctx context.Context, conn *websocket.Conn, env Envelope) {
+// handleChat handles a chat.send text frame by driving the shared response
+// path (LLM + TTS) through the voice pipeline.
+func (s *Server) handleChat(ctx context.Context, v *voicePipeline, env Envelope) {
 	payload, ok := env.Data.(map[string]any)
 	if !ok {
-		_ = writeEnvelope(ctx, conn, Envelope{
+		_ = v.writeEnv(ctx, Envelope{
 			Type: FrameError,
 			Data: ErrorPayload{Message: "chat.send requires a text payload"},
 		})
 		return
 	}
 	text, _ := payload["text"].(string)
-
-	s.sess.AddMessage("user", text)
-	if err := s.store.SaveMessage("user", text); err != nil {
-		log.Printf("transport: persist user message: %v", err)
-	}
-	conv := s.sess.BuildContext()
-
-	system := s.constraint.SystemPrompt()
-	if conv.Summary != "" {
-		system += "\n\nConversation summary:\n" + conv.Summary
-	}
-
-	var response strings.Builder
-	err := s.llm.StreamChat(ctx, system, toModelMessages(conv.Messages), func(delta string) error {
-		response.WriteString(delta)
-		return writeEnvelope(ctx, conn, Envelope{
-			Type: FrameLLMDelta,
-			Data: LLMDeltaData{Text: delta},
-		})
-	})
-	if err != nil {
-		_ = writeEnvelope(ctx, conn, Envelope{
-			Type: FrameError,
-			Data: ErrorPayload{Message: err.Error()},
-		})
-		return
-	}
-	s.sess.AddMessage("assistant", response.String())
-	if err := s.store.SaveMessage("assistant", response.String()); err != nil {
-		log.Printf("transport: persist assistant message: %v", err)
-	}
-	_ = writeEnvelope(ctx, conn, Envelope{Type: FrameLLMEnd})
+	v.respond(ctx, text)
 }
 
 // toModelMessages converts session messages to model messages.

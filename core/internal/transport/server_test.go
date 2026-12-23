@@ -14,8 +14,9 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/Tao31415/ainterview/core/internal/analysis"
-	"github.com/Tao31415/ainterview/core/internal/model"
+	"github.com/Tao31415/ainterview/core/internal/config"
 	"github.com/Tao31415/ainterview/core/internal/interview"
+	"github.com/Tao31415/ainterview/core/internal/model"
 	"github.com/Tao31415/ainterview/core/internal/session"
 	"github.com/Tao31415/ainterview/core/internal/storage"
 )
@@ -32,10 +33,26 @@ func (fakeLLM) StreamChat(_ context.Context, _ string, _ []model.Message, onDelt
 	return nil
 }
 
+type fakeASR struct{ text string }
+
+func (f fakeASR) Transcribe(_ context.Context, _ []byte) (string, error) {
+	return f.text, nil
+}
+
+type fakeTTS struct{ audio []byte }
+
+func (f fakeTTS) Synthesize(_ context.Context, _ string) ([]byte, error) {
+	return f.audio, nil
+}
+
+func testVADConfig() config.VADConfig {
+	return config.VADConfig{Threshold: 500, SilenceMS: 20, SampleRate: 16000}
+}
+
 func newTestServer(t *testing.T) *websocket.Conn {
 	t.Helper()
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, session.NewSession(0), store, interview.Constraint{}, nil).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig()).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -63,17 +80,22 @@ func newTestStore(t *testing.T) *storage.Store {
 
 func readEnvelope(t *testing.T, conn *websocket.Conn) Envelope {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_, data, err := conn.Read(ctx)
-	if err != nil {
-		t.Fatalf("read frame: %v", err)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		typ, data, err := conn.Read(ctx)
+		cancel()
+		if err != nil {
+			t.Fatalf("read frame: %v", err)
+		}
+		if typ != websocket.MessageText {
+			continue
+		}
+		var env Envelope
+		if err := json.Unmarshal(data, &env); err != nil {
+			t.Fatalf("unmarshal frame: %v", err)
+		}
+		return env
 	}
-	var env Envelope
-	if err := json.Unmarshal(data, &env); err != nil {
-		t.Fatalf("unmarshal frame: %v", err)
-	}
-	return env
 }
 
 func sendEnvelope(t *testing.T, conn *websocket.Conn, env Envelope) {
@@ -125,26 +147,59 @@ func TestTransportUnknownFrameReturnsError(t *testing.T) {
 	}
 }
 
-func TestTransportBinaryAudioLoopback(t *testing.T) {
+func TestTransportVoiceTurn(t *testing.T) {
 	conn := newTestServer(t)
 	_ = readEnvelope(t, conn) // hello
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// Low-amplitude chunk (silence) so VAD does not emit a barge-in; this test
-	// verifies the audio loopback path only.
-	chunk := []byte{0x01, 0x00, 0x01, 0x00}
-	if err := conn.Write(ctx, websocket.MessageBinary, chunk); err != nil {
-		t.Fatalf("write binary audio: %v", err)
+	speech := []byte{
+		0x10, 0x27, 0x10, 0x27, 0x10, 0x27, 0x10, 0x27,
+	}
+	if err := conn.Write(ctx, websocket.MessageBinary, speech); err != nil {
+		t.Fatalf("write speech audio: %v", err)
+	}
+	if barge := readEnvelope(t, conn); barge.Type != FrameBargeIn {
+		t.Fatalf("expected barge-in on speech onset, got %s", barge.Type)
+	}
+
+	// Enough silence (>= 20ms at 16kHz = 320 samples) ends the utterance.
+	silence := make([]byte, 700)
+	if err := conn.Write(ctx, websocket.MessageBinary, silence); err != nil {
+		t.Fatalf("write silence audio: %v", err)
+	}
+
+	asr := readEnvelope(t, conn)
+	if asr.Type != FrameAsrResult {
+		t.Fatalf("expected asr.result, got %s", asr.Type)
+	}
+	asrPayload, ok := asr.Data.(map[string]any)
+	if !ok || asrPayload["text"] != "hello voice" {
+		t.Fatalf("expected transcript 'hello voice', got %v", asr.Data)
+	}
+
+	var deltas []string
+	for {
+		env := readEnvelope(t, conn)
+		if env.Type == FrameLLMEnd {
+			break
+		}
+		if env.Type == FrameLLMDelta {
+			payload := env.Data.(map[string]any)
+			deltas = append(deltas, payload["text"].(string))
+		}
+	}
+	if got := strings.Join(deltas, ""); got != "Hello, world" {
+		t.Fatalf("expected streamed 'Hello, world', got %q", got)
 	}
 
 	_, data, err := conn.Read(ctx)
 	if err != nil {
 		t.Fatalf("read downlink audio: %v", err)
 	}
-	if !bytes.Equal(data, chunk) {
-		t.Fatalf("expected echoed audio chunk, got %v", data)
+	if !bytes.Equal(data, []byte{0xAA, 0xBB}) {
+		t.Fatalf("expected TTS downlink audio, got %v", data)
 	}
 }
 
@@ -163,28 +218,8 @@ func TestTransportBargeInOnSpeechAudio(t *testing.T) {
 		t.Fatalf("write speech audio: %v", err)
 	}
 
-	// The server emits the barge-in event first, then the echoed downlink audio.
-	for i := 0; i < 2; i++ {
-		typ, data, err := conn.Read(ctx)
-		if err != nil {
-			t.Fatalf("read frame %d: %v", i, err)
-		}
-		if typ == websocket.MessageText {
-			var env Envelope
-			if err := json.Unmarshal(data, &env); err != nil {
-				t.Fatalf("unmarshal frame %d: %v", i, err)
-			}
-			if i != 0 || env.Type != FrameBargeIn {
-				t.Fatalf("frame %d: expected barge-in first, got %s", i, env.Type)
-			}
-		} else {
-			if i != 1 {
-				t.Fatalf("frame %d: expected downlink audio second, got binary", i)
-			}
-			if !bytes.Equal(data, speech) {
-				t.Fatalf("expected echoed audio chunk, got %v", data)
-			}
-		}
+	if env := readEnvelope(t, conn); env.Type != FrameBargeIn {
+		t.Fatalf("expected barge-in on speech onset, got %s", env.Type)
 	}
 }
 
@@ -237,7 +272,7 @@ func TestTransportChatUsesInterviewConstraintPrompt(t *testing.T) {
 		QuestionBank: []string{"Explain your hardest project."},
 	}
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, session.NewSession(0), store, constraint, nil).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, constraint, nil, testVADConfig()).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -271,7 +306,7 @@ func TestTransportChatUsesInterviewConstraintPrompt(t *testing.T) {
 func TestTransportChatUsesSessionContext(t *testing.T) {
 	llm := &recordingLLM{}
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, session.NewSession(0), store, interview.Constraint{}, nil).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig()).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -316,7 +351,7 @@ func TestTransportChatUsesSessionContext(t *testing.T) {
 
 func TestTransportPersistsChatAndAudio(t *testing.T) {
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, session.NewSession(0), store, interview.Constraint{}, nil).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig()).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -344,9 +379,6 @@ func TestTransportPersistsChatAndAudio(t *testing.T) {
 	if err := conn.Write(ctx, websocket.MessageBinary, chunk); err != nil {
 		t.Fatalf("write audio: %v", err)
 	}
-	if _, _, err := conn.Read(ctx); err != nil { // echoed downlink audio
-		t.Fatalf("read downlink audio: %v", err)
-	}
 
 	id := store.SessionID()
 	if id == "" {
@@ -360,9 +392,14 @@ func TestTransportPersistsChatAndAudio(t *testing.T) {
 		t.Fatalf("unexpected persisted messages: %+v", msgs)
 	}
 
-	audio, err := os.ReadFile(store.AudioPath(id))
-	if err != nil {
-		t.Fatalf("read audio: %v", err)
+	deadline := time.Now().Add(2 * time.Second)
+	var audio []byte
+	for time.Now().Before(deadline) {
+		audio, err = os.ReadFile(store.AudioPath(id))
+		if err == nil && bytes.Equal(audio, chunk) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if !bytes.Equal(audio, chunk) {
 		t.Fatalf("expected persisted audio chunk, got %v", audio)
@@ -380,7 +417,7 @@ func (scoringLLM) StreamChat(_ context.Context, _ string, _ []model.Message, onD
 func TestTransportScoresSessionOnEnd(t *testing.T) {
 	store := newTestStore(t)
 	scorer := analysis.NewScorer(scoringLLM{}, nil)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, session.NewSession(0), store, interview.Constraint{}, scorer).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, scorer, testVADConfig()).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -428,5 +465,73 @@ func TestTransportScoresSessionOnEnd(t *testing.T) {
 	}
 	if len(score.Dimensions) != 1 || score.Dimensions[0].Name != "depth" {
 		t.Fatalf("unexpected dimensions: %+v", score.Dimensions)
+	}
+}
+
+// blockingTTS blocks until its context is cancelled, simulating an in-flight
+// synthesis that a barge-in should abort.
+type blockingTTS struct {
+	started   chan struct{}
+	cancelled chan struct{}
+}
+
+func (b *blockingTTS) Synthesize(ctx context.Context, _ string) ([]byte, error) {
+	close(b.started)
+	<-ctx.Done()
+	close(b.cancelled)
+	return nil, ctx.Err()
+}
+
+func TestTransportBargeInCancelsInFlightTTS(t *testing.T) {
+	tts := &blockingTTS{started: make(chan struct{}), cancelled: make(chan struct{})}
+	store := newTestStore(t)
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, tts, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig()).Handle))
+	t.Cleanup(srv.Close)
+
+	url := "ws" + srv.URL[len("http"):] + "/ws"
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
+	_ = readEnvelope(t, conn) // hello
+
+	speech := []byte{0x10, 0x27, 0x10, 0x27, 0x10, 0x27, 0x10, 0x27}
+	if err := conn.Write(ctx, websocket.MessageBinary, speech); err != nil {
+		t.Fatalf("write speech: %v", err)
+	}
+	if env := readEnvelope(t, conn); env.Type != FrameBargeIn {
+		t.Fatalf("expected initial barge-in, got %s", env.Type)
+	}
+	silence := make([]byte, 700)
+	if err := conn.Write(ctx, websocket.MessageBinary, silence); err != nil {
+		t.Fatalf("write silence: %v", err)
+	}
+	for {
+		if env := readEnvelope(t, conn); env.Type == FrameLLMEnd {
+			break
+		}
+	}
+	select {
+	case <-tts.started:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for TTS to start")
+	}
+
+	// A new speech onset while TTS is in flight triggers barge-in and cancels it.
+	if err := conn.Write(ctx, websocket.MessageBinary, speech); err != nil {
+		t.Fatalf("write barge-in speech: %v", err)
+	}
+	for {
+		if env := readEnvelope(t, conn); env.Type == FrameBargeIn {
+			break
+		}
+	}
+	select {
+	case <-tts.cancelled:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for TTS cancellation")
 	}
 }
