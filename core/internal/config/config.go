@@ -36,12 +36,13 @@ type ASRConfig struct {
 
 // TTSConfig configures the OpenAI-compatible TTS (text-to-speech) provider.
 type TTSConfig struct {
-	Provider string `yaml:"provider" json:"provider"`
-	BaseURL  string `yaml:"base_url" json:"base_url"`
-	Model    string `yaml:"model" json:"model"`
-	APIKey   string `yaml:"api_key" json:"api_key"`
-	Voice    string `yaml:"voice" json:"voice"`
-	Format   string `yaml:"format" json:"format"`
+	Provider   string `yaml:"provider" json:"provider"`
+	BaseURL    string `yaml:"base_url" json:"base_url"`
+	Model      string `yaml:"model" json:"model"`
+	APIKey     string `yaml:"api_key" json:"api_key"`
+	Voice      string `yaml:"voice" json:"voice"`
+	Format     string `yaml:"format" json:"format"`
+	SampleRate int    `yaml:"sample_rate" json:"sample_rate"`
 }
 
 // VADConfig configures the locally-embedded voice activity detector.
@@ -53,9 +54,10 @@ type VADConfig struct {
 
 // Defaults for VAD when not set in config.
 const (
-	defaultThreshold  = 500.0
-	defaultSilenceMS  = 600
-	defaultSampleRate = 16000
+	defaultThreshold     = 500.0
+	defaultSilenceMS     = 600
+	defaultSampleRate    = 16000
+	defaultTTSSampleRate = 24000
 )
 
 // Load reads the configuration from the given path and applies environment
@@ -110,6 +112,9 @@ func applyEnvOverrides(cfg *Config) {
 func fillDefaults(cfg *Config) {
 	if cfg.TTS.Format == "" {
 		cfg.TTS.Format = "pcm"
+	}
+	if cfg.TTS.SampleRate <= 0 {
+		cfg.TTS.SampleRate = defaultTTSSampleRate
 	}
 	if cfg.VAD.Threshold == 0 {
 		cfg.VAD.Threshold = defaultThreshold

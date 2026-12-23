@@ -3,7 +3,9 @@ package transport
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/Tao31415/ainterview/core/internal/analysis"
+	"github.com/Tao31415/ainterview/core/internal/audio"
 	"github.com/Tao31415/ainterview/core/internal/config"
 	"github.com/Tao31415/ainterview/core/internal/interview"
 	"github.com/Tao31415/ainterview/core/internal/model"
@@ -49,10 +52,72 @@ func testVADConfig() config.VADConfig {
 	return config.VADConfig{Threshold: 500, SilenceMS: 20, SampleRate: 16000}
 }
 
+func testSpeechSamples() []int16 {
+	out := make([]int16, audio.OpusFrameSamples)
+	for i := range out {
+		out[i] = int16(12000 * math.Sin(2*math.Pi*440*float64(i)/audio.OpusSampleRate))
+	}
+	return out
+}
+
+func encodeOpusFrame(t *testing.T, samples []int16) []byte {
+	t.Helper()
+	pcm := make([]byte, len(samples)*2)
+	for i, s := range samples {
+		binary.LittleEndian.PutUint16(pcm[i*2:], uint16(s))
+	}
+	enc, err := audio.NewOpusEncoder()
+	if err != nil {
+		t.Fatalf("new opus encoder: %v", err)
+	}
+	packets, err := enc.Encode(pcm)
+	if err != nil {
+		t.Fatalf("encode opus: %v", err)
+	}
+	if len(packets) == 0 {
+		t.Fatalf("expected at least one opus packet")
+	}
+	return packets[0]
+}
+
+func encodeOpusFrames(t *testing.T, frames [][]int16) [][]byte {
+	t.Helper()
+	enc, err := audio.NewOpusEncoder()
+	if err != nil {
+		t.Fatalf("new opus encoder: %v", err)
+	}
+	packets := make([][]byte, 0, len(frames))
+	for _, samples := range frames {
+		pcm := make([]byte, len(samples)*2)
+		for i, s := range samples {
+			binary.LittleEndian.PutUint16(pcm[i*2:], uint16(s))
+		}
+		batch, err := enc.Encode(pcm)
+		if err != nil {
+			t.Fatalf("encode opus: %v", err)
+		}
+		packets = append(packets, batch[0])
+	}
+	return packets
+}
+
+func decodeOpusPacket(t *testing.T, packet []byte, sampleRate int) []byte {
+	t.Helper()
+	dec, err := audio.NewOpusDecoder(sampleRate)
+	if err != nil {
+		t.Fatalf("new opus decoder: %v", err)
+	}
+	pcm, err := dec.Decode(packet)
+	if err != nil {
+		t.Fatalf("decode opus: %v", err)
+	}
+	return pcm
+}
+
 func newTestServer(t *testing.T) *websocket.Conn {
 	t.Helper()
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig()).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -154,20 +219,20 @@ func TestTransportVoiceTurn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	speech := []byte{
-		0x10, 0x27, 0x10, 0x27, 0x10, 0x27, 0x10, 0x27,
-	}
-	if err := conn.Write(ctx, websocket.MessageBinary, speech); err != nil {
+	silent := make([]int16, audio.OpusFrameSamples)
+	frames := encodeOpusFrames(t, [][]int16{testSpeechSamples(), silent, silent, silent})
+	if err := conn.Write(ctx, websocket.MessageBinary, frames[0]); err != nil {
 		t.Fatalf("write speech audio: %v", err)
 	}
 	if barge := readEnvelope(t, conn); barge.Type != FrameBargeIn {
 		t.Fatalf("expected barge-in on speech onset, got %s", barge.Type)
 	}
 
-	// Enough silence (>= 20ms at 16kHz = 320 samples) ends the utterance.
-	silence := make([]byte, 700)
-	if err := conn.Write(ctx, websocket.MessageBinary, silence); err != nil {
-		t.Fatalf("write silence audio: %v", err)
+	// Continuous silence Opus frames end the utterance once decoder ringing decays.
+	for _, silence := range frames[1:] {
+		if err := conn.Write(ctx, websocket.MessageBinary, silence); err != nil {
+			t.Fatalf("write silence audio: %v", err)
+		}
 	}
 
 	asr := readEnvelope(t, conn)
@@ -198,8 +263,9 @@ func TestTransportVoiceTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read downlink audio: %v", err)
 	}
-	if !bytes.Equal(data, []byte{0xAA, 0xBB}) {
-		t.Fatalf("expected TTS downlink audio, got %v", data)
+	pcm := decodeOpusPacket(t, data, audio.OpusSampleRate)
+	if len(pcm) != audio.OpusFrameSamples*2 {
+		t.Fatalf("expected one 20ms decoded Opus frame (%d bytes), got %d", audio.OpusFrameSamples*2, len(pcm))
 	}
 }
 
@@ -210,10 +276,8 @@ func TestTransportBargeInOnSpeechAudio(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// High-amplitude PCM chunk = speech onset.
-	speech := []byte{
-		0x10, 0x27, 0x10, 0x27, 0x10, 0x27, 0x10, 0x27, // 10000, 10000, 10000, 10000
-	}
+	// A 20ms speech Opus packet = speech onset.
+	speech := encodeOpusFrame(t, testSpeechSamples())
 	if err := conn.Write(ctx, websocket.MessageBinary, speech); err != nil {
 		t.Fatalf("write speech audio: %v", err)
 	}
@@ -272,7 +336,7 @@ func TestTransportChatUsesInterviewConstraintPrompt(t *testing.T) {
 		QuestionBank: []string{"Explain your hardest project."},
 	}
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, constraint, nil, testVADConfig()).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, constraint, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -306,7 +370,7 @@ func TestTransportChatUsesInterviewConstraintPrompt(t *testing.T) {
 func TestTransportChatUsesSessionContext(t *testing.T) {
 	llm := &recordingLLM{}
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig()).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -351,7 +415,7 @@ func TestTransportChatUsesSessionContext(t *testing.T) {
 
 func TestTransportPersistsChatAndAudio(t *testing.T) {
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig()).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -374,11 +438,12 @@ func TestTransportPersistsChatAndAudio(t *testing.T) {
 		}
 	}
 
-	// Low-amplitude audio chunk (silence) to avoid barge-in.
-	chunk := []byte{0x01, 0x00, 0x01, 0x00}
-	if err := conn.Write(ctx, websocket.MessageBinary, chunk); err != nil {
+	// A silence Opus packet is persisted as its decoded 16kHz PCM.
+	packet := encodeOpusFrame(t, make([]int16, audio.OpusFrameSamples))
+	if err := conn.Write(ctx, websocket.MessageBinary, packet); err != nil {
 		t.Fatalf("write audio: %v", err)
 	}
+	expectedAudio := decodeOpusPacket(t, packet, testVADConfig().SampleRate)
 
 	id := store.SessionID()
 	if id == "" {
@@ -396,13 +461,13 @@ func TestTransportPersistsChatAndAudio(t *testing.T) {
 	var audio []byte
 	for time.Now().Before(deadline) {
 		audio, err = os.ReadFile(store.AudioPath(id))
-		if err == nil && bytes.Equal(audio, chunk) {
+		if err == nil && bytes.Equal(audio, expectedAudio) {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !bytes.Equal(audio, chunk) {
-		t.Fatalf("expected persisted audio chunk, got %v", audio)
+	if !bytes.Equal(audio, expectedAudio) {
+		t.Fatalf("expected persisted decoded PCM %v, got %v", expectedAudio, audio)
 	}
 }
 
@@ -417,7 +482,7 @@ func (scoringLLM) StreamChat(_ context.Context, _ string, _ []model.Message, onD
 func TestTransportScoresSessionOnEnd(t *testing.T) {
 	store := newTestStore(t)
 	scorer := analysis.NewScorer(scoringLLM{}, nil)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, scorer, testVADConfig()).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -485,7 +550,7 @@ func (b *blockingTTS) Synthesize(ctx context.Context, _ string) ([]byte, error) 
 func TestTransportBargeInCancelsInFlightTTS(t *testing.T) {
 	tts := &blockingTTS{started: make(chan struct{}), cancelled: make(chan struct{})}
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, tts, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig()).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, tts, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -498,16 +563,18 @@ func TestTransportBargeInCancelsInFlightTTS(t *testing.T) {
 	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
 	_ = readEnvelope(t, conn) // hello
 
-	speech := []byte{0x10, 0x27, 0x10, 0x27, 0x10, 0x27, 0x10, 0x27}
-	if err := conn.Write(ctx, websocket.MessageBinary, speech); err != nil {
+	silent := make([]int16, audio.OpusFrameSamples)
+	frames := encodeOpusFrames(t, [][]int16{testSpeechSamples(), silent, silent, silent, testSpeechSamples()})
+	if err := conn.Write(ctx, websocket.MessageBinary, frames[0]); err != nil {
 		t.Fatalf("write speech: %v", err)
 	}
 	if env := readEnvelope(t, conn); env.Type != FrameBargeIn {
 		t.Fatalf("expected initial barge-in, got %s", env.Type)
 	}
-	silence := make([]byte, 700)
-	if err := conn.Write(ctx, websocket.MessageBinary, silence); err != nil {
-		t.Fatalf("write silence: %v", err)
+	for _, silence := range frames[1:4] {
+		if err := conn.Write(ctx, websocket.MessageBinary, silence); err != nil {
+			t.Fatalf("write silence: %v", err)
+		}
 	}
 	for {
 		if env := readEnvelope(t, conn); env.Type == FrameLLMEnd {
@@ -521,7 +588,7 @@ func TestTransportBargeInCancelsInFlightTTS(t *testing.T) {
 	}
 
 	// A new speech onset while TTS is in flight triggers barge-in and cancels it.
-	if err := conn.Write(ctx, websocket.MessageBinary, speech); err != nil {
+	if err := conn.Write(ctx, websocket.MessageBinary, frames[4]); err != nil {
 		t.Fatalf("write barge-in speech: %v", err)
 	}
 	for {

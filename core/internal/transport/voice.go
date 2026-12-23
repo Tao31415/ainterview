@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"strings"
 	"sync"
 
@@ -17,22 +18,26 @@ import (
 )
 
 // voicePipeline orchestrates the speech path for a single connection: uplink
-// PCM is segmented by VAD, each completed utterance is transcribed by ASR, the
-// transcript drives the LLM, and the reply is synthesized by TTS for downlink
-// playback (ADR 0008, 0015, 0016).
+// Opus packets are decoded to PCM, segmented by VAD, each completed utterance
+// is transcribed by ASR, the transcript drives the LLM, and the reply is
+// synthesized by TTS and encoded to Opus for downlink playback (ADR 0008,
+// 0015, 0016, 0017).
 type voicePipeline struct {
-	conn       *websocket.Conn
-	writeMu    sync.Mutex
-	segmenter  *audio.Segmenter
-	sampleRate int
-	asr        model.ASR
-	llm        model.LLM
-	tts        model.TTS
-	sess       *session.Session
-	store      *storage.Store
-	constraint interview.Constraint
-	respCancel context.CancelFunc
-	respDone   chan struct{}
+	conn          *websocket.Conn
+	writeMu       sync.Mutex
+	segmenter     *audio.Segmenter
+	encoder       *audio.OpusEncoder
+	decoder       *audio.OpusDecoder
+	sampleRate    int
+	ttsSampleRate int
+	asr           model.ASR
+	llm           model.LLM
+	tts           model.TTS
+	sess          *session.Session
+	store         *storage.Store
+	constraint    interview.Constraint
+	respCancel    context.CancelFunc
+	respDone      chan struct{}
 }
 
 func newVoicePipeline(
@@ -44,24 +49,48 @@ func newVoicePipeline(
 	store *storage.Store,
 	constraint interview.Constraint,
 	vadCfg config.VADConfig,
-) *voicePipeline {
-	return &voicePipeline{
-		conn:       conn,
-		segmenter:  audio.NewSegmenter(vadCfg),
-		sampleRate: vadCfg.SampleRate,
-		asr:        asr,
-		tts:        tts,
-		llm:        llm,
-		sess:       sess,
-		store:      store,
-		constraint: constraint,
+	ttsSampleRate int,
+) (*voicePipeline, error) {
+	encoder, err := audio.NewOpusEncoder()
+	if err != nil {
+		return nil, err
 	}
+	decoder, err := audio.NewOpusDecoder(vadCfg.SampleRate)
+	if err != nil {
+		return nil, err
+	}
+	if ttsSampleRate <= 0 {
+		ttsSampleRate = 24000
+	}
+	return &voicePipeline{
+		conn:          conn,
+		segmenter:     audio.NewSegmenter(vadCfg),
+		encoder:       encoder,
+		decoder:       decoder,
+		sampleRate:    vadCfg.SampleRate,
+		ttsSampleRate: ttsSampleRate,
+		asr:           asr,
+		tts:           tts,
+		llm:           llm,
+		sess:          sess,
+		store:         store,
+		constraint:    constraint,
+	}, nil
 }
 
-// feed handles one uplink PCM chunk: it feeds the segmenter, emits barge-in on
-// speech onset, and starts a response when an utterance completes.
-func (v *voicePipeline) feed(ctx context.Context, chunk []byte) {
-	onset, utterance := v.segmenter.Append(chunk)
+// feed decodes one uplink Opus packet, appends the decoded PCM to storage,
+// feeds the segmenter, emits barge-in on speech onset, and starts a response
+// when an utterance completes.
+func (v *voicePipeline) feed(ctx context.Context, packet []byte) {
+	pcm, err := v.decoder.Decode(packet)
+	if err != nil {
+		v.writeEnv(ctx, Envelope{Type: FrameError, Data: ErrorPayload{Message: err.Error()}})
+		return
+	}
+	if err := v.store.AppendAudio(pcm); err != nil {
+		log.Printf("transport: persist audio: %v", err)
+	}
+	onset, utterance := v.segmenter.Append(pcm)
 	if onset {
 		v.bargeIn()
 	}
@@ -147,7 +176,20 @@ func (v *voicePipeline) respond(ctx context.Context, userText string) {
 	if ctx.Err() != nil {
 		return
 	}
-	_ = v.writeBinary(ctx, audioData)
+	pcm48k := audio.ResampleLinear(audioData, v.ttsSampleRate, audio.OpusSampleRate)
+	packets, err := v.encoder.Encode(pcm48k)
+	if err != nil {
+		v.fail(ctx, err)
+		return
+	}
+	for _, packet := range packets {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := v.writeBinary(ctx, packet); err != nil {
+			return
+		}
+	}
 }
 
 // fail reports an error unless the context was cancelled by a barge-in.
