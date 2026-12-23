@@ -5,6 +5,7 @@ export interface AudioPipe {
   start: () => Promise<void>;
   stop: () => void;
   play: (data: ArrayBuffer) => void;
+  stopPlayback: () => void;
 }
 
 export function createAudioPipe(
@@ -14,6 +15,7 @@ export function createAudioPipe(
   let playbackCtx: AudioContext | null = null;
   let stream: MediaStream | null = null;
   let workletNode: AudioWorkletNode | null = null;
+  let currentSource: AudioBufferSourceNode | null = null;
 
   async function start() {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -34,6 +36,7 @@ export function createAudioPipe(
 
   function play(data: ArrayBuffer) {
     if (!playbackCtx) return;
+    stopPlayback();
     const int16 = new Int16Array(data);
     const float32 = new Float32Array(int16.length);
     for (let i = 0; i < int16.length; i++) {
@@ -48,10 +51,22 @@ export function createAudioPipe(
     const source = playbackCtx.createBufferSource();
     source.buffer = buffer;
     source.connect(playbackCtx.destination);
+    source.onended = () => {
+      if (currentSource === source) currentSource = null;
+    };
+    currentSource = source;
     source.start();
   }
 
+  function stopPlayback() {
+    if (currentSource) {
+      currentSource.stop();
+      currentSource = null;
+    }
+  }
+
   function stop() {
+    stopPlayback();
     workletNode?.disconnect();
     for (const track of stream?.getTracks() ?? []) {
       track.stop();
@@ -64,5 +79,5 @@ export function createAudioPipe(
     workletNode = null;
   }
 
-  return { start, stop, play };
+  return { start, stop, play, stopPlayback };
 }

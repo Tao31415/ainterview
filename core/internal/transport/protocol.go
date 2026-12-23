@@ -17,6 +17,7 @@ const (
 	FrameSessionIdle   FrameType = "session.idle"
 	FrameLLMDelta      FrameType = "llm.delta"
 	FrameLLMEnd        FrameType = "llm.done"
+	FrameAsrResult    FrameType = "asr.result"
 	FrameBargeIn       FrameType = "barge-in"
 	FrameError         FrameType = "error"
 )
@@ -46,6 +47,12 @@ type ChatSendData struct {
 
 // LLMDeltaData is the payload of an llm.delta event (a streamed fragment).
 type LLMDeltaData struct {
+	Text string `json:"text"`
+}
+
+// AsrResultData is the payload of an asr.result event (a completed utterance
+// transcript).
+type AsrResultData struct {
 	Text string `json:"text"`
 }
 
