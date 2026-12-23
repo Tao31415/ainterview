@@ -31,7 +31,7 @@ UI 的配置面板只读展示以上全部模型段与面试约束，API Key 仅
 
 UI 需要支持 WebCodecs `AudioEncoder`/`AudioDecoder` 的浏览器（Chrome/Edge/Firefox 130+、Safari 26+）；不支持时界面会提示。
 
-断线恢复：UI 的 WebSocket 断开后自动重连（退避至 10s）；Core 在每个新连接 `hello` 后下发 `session.snapshot`，UI 据此恢复当前或最近会话的转录、会话状态并刷新评分。
+断线恢复：UI 的 WebSocket 断开后自动重连（退避至 10s）；Core 在每个新连接 `hello` 后下发 `session.snapshot`，UI 据此恢复当前或最近会话的转录、会话状态并刷新评分。Core 进程重启时会从 SQLite 自动续接最近一场未结束会话（恢复转录上下文并继续追加音频）。
 
 ### 评分
 
