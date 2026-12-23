@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type AudioPipe, createAudioPipe } from "./audio";
-import { useTransport } from "./transport";
+import { type SessionSnapshotData, useTransport } from "./transport";
 
 interface RubricDimension {
   name: string;
@@ -83,6 +83,7 @@ export default function App() {
   const [scoring, setScoring] = useState(false);
   const [scoreError, setScoreError] = useState<string | null>(null);
   const [hasEndedSession, setHasEndedSession] = useState(false);
+  const [sessionStatus, setSessionStatus] = useState("idle");
   const processedRef = useRef(0);
   const turnIdRef = useRef(0);
   const scoringRef = useRef(false);
@@ -177,7 +178,40 @@ export default function App() {
   useEffect(() => {
     for (let i = processedRef.current; i < events.length; i++) {
       const env = events[i];
-      if (env.type === "asr.result") {
+      if (env.type === "session.snapshot") {
+        const data = env.data as SessionSnapshotData | undefined;
+        if (data) {
+          setTranscript(
+            data.messages.map((message) => ({
+              id: ++turnIdRef.current,
+              role: message.role,
+              text: message.text,
+            })),
+          );
+          setSessionStatus(data.status);
+          if (data.status === "idle" && data.session_id !== "") {
+            setHasEndedSession(true);
+          }
+          scoringRef.current = false;
+          setScoring(false);
+          setScoreError(null);
+          fetchScore()
+            .then((latest) => {
+              setScore(latest);
+              if (latest) {
+                setHasEndedSession(true);
+              }
+            })
+            .catch((err) => {
+              setScoreError(err instanceof Error ? err.message : String(err));
+            });
+        }
+      } else if (env.type === "session.status") {
+        const data = env.data as { status?: string } | undefined;
+        if (data?.status) {
+          setSessionStatus(data.status);
+        }
+      } else if (env.type === "asr.result") {
         const text = (env.data as { text?: string } | undefined)?.text ?? "";
         if (text) {
           setTranscript((prev) => [
@@ -213,6 +247,7 @@ export default function App() {
           setScoreError(null);
         }
       } else if (env.type === "session.idle") {
+        setSessionStatus("idle");
         setHasEndedSession(true);
         scoringRef.current = true;
         setScoring(true);
@@ -241,7 +276,17 @@ export default function App() {
       </pre>
 
       <h2>双工通道</h2>
-      <p>连接状态：{status}</p>
+      <p>
+        连接状态：
+        {status === "open"
+          ? "已连接"
+          : status === "connecting"
+            ? "连接中…"
+            : status === "reconnecting"
+              ? "重连中…"
+              : "已断开"}
+      </p>
+      <p>会话状态：{sessionStatus === "active" ? "进行中" : "空闲"}</p>
       <button type="button" onClick={startSession} disabled={status !== "open"}>
         开始会话
       </button>

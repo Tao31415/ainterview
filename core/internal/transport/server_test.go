@@ -161,8 +161,37 @@ func readEnvelope(t *testing.T, conn *websocket.Conn) Envelope {
 		if err := json.Unmarshal(data, &env); err != nil {
 			t.Fatalf("unmarshal frame: %v", err)
 		}
+		if env.Type == FrameSessionSnapshot {
+			continue
+		}
 		return env
 	}
+}
+
+func readSnapshot(t *testing.T, conn *websocket.Conn) SessionSnapshotData {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	typ, data, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read snapshot: %v", err)
+	}
+	if typ != websocket.MessageText {
+		t.Fatalf("expected text snapshot frame, got binary")
+	}
+	var env Envelope
+	if err := json.Unmarshal(data, &env); err != nil {
+		t.Fatalf("unmarshal snapshot: %v", err)
+	}
+	if env.Type != FrameSessionSnapshot {
+		t.Fatalf("expected session.snapshot, got %s", env.Type)
+	}
+	raw, _ := json.Marshal(env.Data)
+	var snapshot SessionSnapshotData
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatalf("decode snapshot: %v", err)
+	}
+	return snapshot
 }
 
 func sendEnvelope(t *testing.T, conn *websocket.Conn, env Envelope) {
@@ -185,6 +214,10 @@ func TestTransportHandshakeAndControlFrames(t *testing.T) {
 	if hello.Type != FrameHello {
 		t.Fatalf("expected hello frame, got %s", hello.Type)
 	}
+	snapshot := readSnapshot(t, conn)
+	if snapshot.Status != StatusIdle || snapshot.SessionID != "" || len(snapshot.Messages) != 0 {
+		t.Fatalf("expected empty idle snapshot, got %+v", snapshot)
+	}
 
 	sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
 	status := readEnvelope(t, conn)
@@ -200,6 +233,106 @@ func TestTransportHandshakeAndControlFrames(t *testing.T) {
 	idle := readEnvelope(t, conn)
 	if idle.Type != FrameSessionIdle {
 		t.Fatalf("expected session.idle frame, got %s", idle.Type)
+	}
+}
+
+func TestTransportSnapshotRestoresActiveSession(t *testing.T) {
+	store := newTestStore(t)
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	t.Cleanup(srv.Close)
+	url := "ws" + srv.URL[len("http"):] + "/ws"
+
+	dial := func() *websocket.Conn {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		conn, _, err := websocket.Dial(ctx, url, nil)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		return conn
+	}
+
+	first := dial()
+	_ = readEnvelope(t, first) // hello
+	sendEnvelope(t, first, Envelope{Type: FrameSessionStart})
+	_ = readEnvelope(t, first) // session.status
+	id := store.SessionID()
+	if id == "" {
+		t.Fatalf("expected active session ID")
+	}
+	sendEnvelope(t, first, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "hi"}})
+	for {
+		if env := readEnvelope(t, first); env.Type == FrameLLMEnd {
+			break
+		}
+	}
+	first.Close(websocket.StatusNormalClosure, "")
+
+	second := dial()
+	t.Cleanup(func() { second.Close(websocket.StatusNormalClosure, "") })
+	_ = readEnvelope(t, second) // hello
+	snapshot := readSnapshot(t, second)
+	if snapshot.Status != StatusActive || snapshot.SessionID != id {
+		t.Fatalf("expected active snapshot for %s, got %+v", id, snapshot)
+	}
+	if len(snapshot.Messages) != 2 ||
+		snapshot.Messages[0].Role != "user" || snapshot.Messages[0].Text != "hi" ||
+		snapshot.Messages[1].Role != "assistant" || snapshot.Messages[1].Text != "Hello, world" {
+		t.Fatalf("unexpected restored transcript: %+v", snapshot.Messages)
+	}
+
+	// Continuing after reconnect reuses the same active session.
+	sendEnvelope(t, second, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "again"}})
+	for {
+		if env := readEnvelope(t, second); env.Type == FrameLLMEnd {
+			break
+		}
+	}
+	if store.SessionID() != id {
+		t.Fatalf("expected reconnect to keep session %s, got %s", id, store.SessionID())
+	}
+}
+
+func TestTransportSnapshotRestoresLatestEndedSession(t *testing.T) {
+	store := newTestStore(t)
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	t.Cleanup(srv.Close)
+	url := "ws" + srv.URL[len("http"):] + "/ws"
+
+	dial := func() *websocket.Conn {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		conn, _, err := websocket.Dial(ctx, url, nil)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		return conn
+	}
+
+	first := dial()
+	_ = readEnvelope(t, first) // hello
+	sendEnvelope(t, first, Envelope{Type: FrameSessionStart})
+	_ = readEnvelope(t, first) // session.status
+	id := store.SessionID()
+	sendEnvelope(t, first, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "hi"}})
+	for {
+		if env := readEnvelope(t, first); env.Type == FrameLLMEnd {
+			break
+		}
+	}
+	sendEnvelope(t, first, Envelope{Type: FrameSessionEnd})
+	_ = readEnvelope(t, first) // session.idle
+	first.Close(websocket.StatusNormalClosure, "")
+
+	second := dial()
+	t.Cleanup(func() { second.Close(websocket.StatusNormalClosure, "") })
+	_ = readEnvelope(t, second) // hello
+	snapshot := readSnapshot(t, second)
+	if snapshot.Status != StatusIdle || snapshot.SessionID != id {
+		t.Fatalf("expected idle snapshot for %s, got %+v", id, snapshot)
+	}
+	if len(snapshot.Messages) != 2 || snapshot.Messages[1].Text != "Hello, world" {
+		t.Fatalf("unexpected restored ended transcript: %+v", snapshot.Messages)
 	}
 }
 
