@@ -19,19 +19,20 @@ import (
 
 // Server handles WebSocket connections on the duplex channel.
 type Server struct {
-	llm        model.LLM
-	asr        model.ASR
-	tts        model.TTS
-	sess       *session.Session
-	store      *storage.Store
-	constraint interview.Constraint
-	scorer     *analysis.Scorer
-	vadConfig  config.VADConfig
+	llm           model.LLM
+	asr           model.ASR
+	tts           model.TTS
+	sess          *session.Session
+	store         *storage.Store
+	constraint    interview.Constraint
+	scorer        *analysis.Scorer
+	vadConfig     config.VADConfig
+	ttsSampleRate int
 }
 
 // NewServer creates a transport server.
-func NewServer(llm model.LLM, asr model.ASR, tts model.TTS, sess *session.Session, store *storage.Store, constraint interview.Constraint, scorer *analysis.Scorer, vadCfg config.VADConfig) *Server {
-	return &Server{llm: llm, asr: asr, tts: tts, sess: sess, store: store, constraint: constraint, scorer: scorer, vadConfig: vadCfg}
+func NewServer(llm model.LLM, asr model.ASR, tts model.TTS, sess *session.Session, store *storage.Store, constraint interview.Constraint, scorer *analysis.Scorer, vadCfg config.VADConfig, ttsSampleRate int) *Server {
+	return &Server{llm: llm, asr: asr, tts: tts, sess: sess, store: store, constraint: constraint, scorer: scorer, vadConfig: vadCfg, ttsSampleRate: ttsSampleRate}
 }
 
 // Handle upgrades an HTTP request to a WebSocket connection and serves the
@@ -51,7 +52,11 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		log.Printf("transport: send hello: %v", err)
 		return
 	}
-	v := newVoicePipeline(conn, s.asr, s.tts, s.llm, s.sess, s.store, s.constraint, s.vadConfig)
+	v, err := newVoicePipeline(conn, s.asr, s.tts, s.llm, s.sess, s.store, s.constraint, s.vadConfig, s.ttsSampleRate)
+	if err != nil {
+		log.Printf("transport: init voice pipeline: %v", err)
+		return
+	}
 
 	for {
 		typ, data, err := conn.Read(ctx)
@@ -60,10 +65,7 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if typ == websocket.MessageBinary {
-			// Audio frames: feed the voice pipeline (VAD → ASR → LLM → TTS).
-			if err := s.store.AppendAudio(data); err != nil {
-				log.Printf("transport: persist audio: %v", err)
-			}
+			// Audio frames: uplink Opus packets decoded and fed to voice pipeline.
 			v.feed(ctx, data)
 			continue
 		}

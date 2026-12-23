@@ -48,7 +48,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", healthHandler)
 	mux.HandleFunc("/config", configHandler(cfg))
-	mux.HandleFunc("/ws", transport.NewServer(llm, asr, tts, sess, store, cfg.Interview, scorer, cfg.VAD).Handle)
+	mux.HandleFunc("/ws", transport.NewServer(llm, asr, tts, sess, store, cfg.Interview, scorer, cfg.VAD, cfg.TTS.SampleRate).Handle)
 
 	srv := &http.Server{
 		Addr:              addr,
