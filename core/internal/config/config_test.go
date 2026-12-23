@@ -70,6 +70,7 @@ tts:
   model: tts-1
   voice: alloy
   format: pcm
+  sample_rate: 24000
 vad:
   threshold: 600
   silence_ms: 800
@@ -86,7 +87,7 @@ vad:
 	if cfg.ASR.Model != "whisper-1" || cfg.ASR.APIKey != "asr-key" {
 		t.Fatalf("unexpected asr config: %+v", cfg.ASR)
 	}
-	if cfg.TTS.Voice != "alloy" || cfg.TTS.Format != "pcm" {
+	if cfg.TTS.Voice != "alloy" || cfg.TTS.Format != "pcm" || cfg.TTS.SampleRate != 24000 {
 		t.Fatalf("unexpected tts config: %+v", cfg.TTS)
 	}
 	if cfg.VAD.Threshold != 600 || cfg.VAD.SilenceMS != 800 || cfg.VAD.SampleRate != 24000 {
@@ -120,7 +121,7 @@ func TestAudioDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.TTS.Format != "pcm" || cfg.VAD.SilenceMS != 600 || cfg.VAD.SampleRate != 16000 || cfg.VAD.Threshold != 500 {
+	if cfg.TTS.Format != "pcm" || cfg.TTS.SampleRate != 24000 || cfg.VAD.SilenceMS != 600 || cfg.VAD.SampleRate != 16000 || cfg.VAD.Threshold != 500 {
 		t.Fatalf("unexpected audio defaults: tts=%+v vad=%+v", cfg.TTS, cfg.VAD)
 	}
 }

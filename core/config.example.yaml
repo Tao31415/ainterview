@@ -23,6 +23,8 @@ tts:
   model: tts-1
   voice: alloy
   format: pcm
+  # PCM sample rate returned by the TTS provider; resampled to 48kHz for Opus.
+  sample_rate: 24000
   api_key: ""
 
 # Locally-embedded energy VAD. silence_ms is the trailing silence that ends
