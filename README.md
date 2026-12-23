@@ -29,6 +29,8 @@ Core 启动时读取 `config.yaml`（可用 `CORE_CONFIG` 指定路径），示�
 
 UI 需要支持 WebCodecs `AudioEncoder`/`AudioDecoder` 的浏览器（Chrome/Edge/Firefox 130+、Safari 26+）；不支持时界面会提示。
 
+断线恢复：UI 的 WebSocket 断开后自动重连（退避至 10s）；Core 在每个新连接 `hello` 后下发 `session.snapshot`，UI 据此恢复当前或最近会话的转录、会话状态并刷新评分。
+
 ### 评分
 
 会话结束（`session.end`）后 Core 异步评分并写回 SQLite，通过 WebSocket `score.result` 推送；`GET /score` 返回最近一场已结束会话的最新评分（无评分返回 404）。UI 展示总分与各维度分，并可通过 `score.rerun` 重评最近一场已结束会话（使用 Core 启动时加载的模型与 rubric）。
