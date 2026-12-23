@@ -52,6 +52,10 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		log.Printf("transport: send hello: %v", err)
 		return
 	}
+	if err := writeEnvelope(ctx, conn, Envelope{Type: FrameSessionSnapshot, Data: s.snapshot()}); err != nil {
+		log.Printf("transport: send snapshot: %v", err)
+		return
+	}
 	v, err := newVoicePipeline(conn, s.asr, s.tts, s.llm, s.sess, s.store, s.constraint, s.vadConfig, s.ttsSampleRate)
 	if err != nil {
 		log.Printf("transport: init voice pipeline: %v", err)
@@ -79,6 +83,35 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		}
 		s.handleFrame(ctx, v, env)
 	}
+}
+
+// snapshot builds the session state sent to every new connection. It prefers
+// the active session and falls back to the most recently ended session.
+func (s *Server) snapshot() SessionSnapshotData {
+	sessionID := s.store.SessionID()
+	status := StatusIdle
+	if sessionID == "" {
+		endedID, err := s.store.LatestEndedSessionID()
+		if err != nil {
+			log.Printf("transport: snapshot latest session: %v", err)
+		} else {
+			sessionID = endedID
+		}
+	} else {
+		status = StatusActive
+	}
+	messages := []SnapshotMessage{}
+	if sessionID != "" {
+		stored, err := s.store.Messages(sessionID)
+		if err != nil {
+			log.Printf("transport: snapshot messages: %v", err)
+		} else {
+			for _, m := range stored {
+				messages = append(messages, SnapshotMessage{Role: m.Role, Text: m.Content})
+			}
+		}
+	}
+	return SessionSnapshotData{Status: status, SessionID: sessionID, Messages: messages}
 }
 
 // handleFrame routes a single control/event frame.

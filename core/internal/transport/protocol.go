@@ -13,15 +13,16 @@ const (
 
 // Events sent from the Core to the UI.
 const (
-	FrameHello         FrameType = "hello"
-	FrameSessionStatus FrameType = "session.status"
-	FrameSessionIdle   FrameType = "session.idle"
-	FrameLLMDelta      FrameType = "llm.delta"
-	FrameLLMEnd        FrameType = "llm.done"
-	FrameAsrResult     FrameType = "asr.result"
-	FrameScoreResult   FrameType = "score.result"
-	FrameBargeIn       FrameType = "barge-in"
-	FrameError         FrameType = "error"
+	FrameHello           FrameType = "hello"
+	FrameSessionStatus   FrameType = "session.status"
+	FrameSessionIdle     FrameType = "session.idle"
+	FrameLLMDelta        FrameType = "llm.delta"
+	FrameLLMEnd          FrameType = "llm.done"
+	FrameAsrResult       FrameType = "asr.result"
+	FrameScoreResult     FrameType = "score.result"
+	FrameSessionSnapshot FrameType = "session.snapshot"
+	FrameBargeIn         FrameType = "barge-in"
+	FrameError           FrameType = "error"
 )
 
 // Envelope is the JSON-serializable text frame exchanged over the channel.
@@ -71,6 +72,20 @@ type ScoreResultData struct {
 	Overall    float64              `json:"overall"`
 	Dimensions []ScoreDimensionData `json:"dimensions"`
 	CreatedAt  int64                `json:"created_at"`
+}
+
+// SnapshotMessage is one persisted turn in a session.snapshot event.
+type SnapshotMessage struct {
+	Role string `json:"role"`
+	Text string `json:"text"`
+}
+
+// SessionSnapshotData is the payload of session.snapshot sent on connect so a
+// reconnecting UI can restore session state from persisted storage.
+type SessionSnapshotData struct {
+	Status    string            `json:"status"`
+	SessionID string            `json:"session_id"`
+	Messages  []SnapshotMessage `json:"messages"`
 }
 
 // Session status values.
