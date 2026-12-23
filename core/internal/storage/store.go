@@ -59,6 +59,9 @@ func NewStore(dbPath, audioDir string) (*Store, error) {
 	if err := s.migrate(); err != nil {
 		return nil, err
 	}
+	if err := s.resumeOpenSession(); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -100,6 +103,28 @@ CREATE TABLE IF NOT EXISTS dimension_scores (
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
+	return nil
+}
+
+// resumeOpenSession reattaches to the most recent unfinished session after a
+// Core restart, reopening its audio file for append.
+func (s *Store) resumeOpenSession() error {
+	var id string
+	err := s.db.QueryRow(
+		`SELECT id FROM sessions WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1`,
+	).Scan(&id)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("query open session: %w", err)
+	}
+	f, err := os.OpenFile(filepath.Join(s.audioDir, id+".pcm"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return fmt.Errorf("reopen audio file: %w", err)
+	}
+	s.sessionID = id
+	s.audioFile = f
 	return nil
 }
 

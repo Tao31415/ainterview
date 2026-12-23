@@ -44,6 +44,15 @@ func main() {
 		log.Fatalf("core: open storage: %v", err)
 	}
 	defer store.Close()
+	if sessionID := store.SessionID(); sessionID != "" {
+		if msgs, err := store.Messages(sessionID); err != nil {
+			log.Printf("core: load active session messages: %v", err)
+		} else {
+			for _, m := range msgs {
+				sess.AddMessage(m.Role, m.Content)
+			}
+		}
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", healthHandler)
