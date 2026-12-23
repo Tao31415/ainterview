@@ -100,3 +100,59 @@ func s16leBytes(samples []int16) []byte {
 	}
 	return out
 }
+
+// OpusStreamEncoder incrementally encodes 48kHz mono S16LE PCM into 20ms Opus
+// packets as chunks arrive.
+type OpusStreamEncoder struct {
+	enc     *OpusEncoder
+	pending []byte
+}
+
+// NewOpusStreamEncoder creates a streaming Opus encoder.
+func NewOpusStreamEncoder() (*OpusStreamEncoder, error) {
+	enc, err := NewOpusEncoder()
+	if err != nil {
+		return nil, err
+	}
+	return &OpusStreamEncoder{enc: enc}, nil
+}
+
+// Feed buffers PCM and returns every complete 20ms Opus packet now available.
+func (e *OpusStreamEncoder) Feed(pcm []byte) ([][]byte, error) {
+	if len(pcm)%2 != 0 {
+		return nil, fmt.Errorf("opus stream encode: odd pcm length %d", len(pcm))
+	}
+	if len(pcm) == 0 {
+		return nil, nil
+	}
+	e.pending = append(e.pending, pcm...)
+	frameBytes := OpusFrameSamples * 2
+	consumed := 0
+	var packets [][]byte
+	for len(e.pending)-consumed >= frameBytes {
+		batch, err := e.enc.Encode(e.pending[consumed : consumed+frameBytes])
+		if err != nil {
+			return nil, err
+		}
+		packets = append(packets, batch...)
+		consumed += frameBytes
+	}
+	if consumed > 0 {
+		e.pending = append([]byte(nil), e.pending[consumed:]...)
+	}
+	return packets, nil
+}
+
+// Flush encodes any remaining partial frame (zero-padded to 20ms).
+func (e *OpusStreamEncoder) Flush() ([][]byte, error) {
+	if len(e.pending) == 0 {
+		return nil, nil
+	}
+	pending := e.pending
+	e.pending = nil
+	batch, err := e.enc.Encode(pending)
+	if err != nil {
+		return nil, err
+	}
+	return batch, nil
+}
