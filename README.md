@@ -43,7 +43,9 @@ UI 需要支持 WebCodecs `AudioEncoder`/`AudioDecoder` 的浏览器（Chrome/Ed
 pnpm install
 cd ui
 pnpm dev
-# 默认 http://localhost:5173，/healthz 代理到 Core
+# 默认 http://localhost:5173；启动时自动探测并拉起 Core
 ```
 
-UI 通过 Vite 代理将 `/healthz` 转发到 Core，用于在界面展示 Core 连接状态。
+`pnpm dev` 启动时会先探测 Core（默认 `http://127.0.0.1:8787/healthz`）：已运行则直接复用，未运行则自动以 `go run ./cmd/core` 拉起并等待健康检查通过；Vite 退出时会关闭由其拉起的 Core。可用 `CORE_TARGET` / `CORE_ADDR` 覆盖目标地址，`CORE_BIN` 指定预编译的 Core 可执行文件。
+
+UI 通过 Vite 代理将 `/healthz`、`/config`、`/score`、`/ws` 转发到 Core。
