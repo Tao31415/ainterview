@@ -9,6 +9,7 @@ export type FrameType =
   | "session.idle"
   | "llm.delta"
   | "llm.done"
+  | "asr.result"
   | "barge-in"
   | "error";
 

@@ -111,7 +111,15 @@ export default function App() {
   useEffect(() => {
     for (let i = processedRef.current; i < events.length; i++) {
       const env = events[i];
-      if (env.type === "llm.delta") {
+      if (env.type === "asr.result") {
+        const text = (env.data as { text?: string } | undefined)?.text ?? "";
+        if (text) {
+          setTranscript((prev) => [
+            ...prev,
+            { id: ++turnIdRef.current, role: "user", text },
+          ]);
+        }
+      } else if (env.type === "llm.delta") {
         const text = (env.data as { text?: string } | undefined)?.text ?? "";
         setTranscript((prev) => {
           const next = [...prev];
@@ -127,6 +135,8 @@ export default function App() {
           }
           return next;
         });
+      } else if (env.type === "barge-in") {
+        audioPipeRef.current?.stopPlayback();
       }
       processedRef.current = i + 1;
     }
