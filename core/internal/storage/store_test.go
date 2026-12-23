@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func newTestStore(t *testing.T) *Store {
@@ -246,5 +247,67 @@ func TestStoreDoesNotResumeEndedSession(t *testing.T) {
 	t.Cleanup(func() { second.Close() })
 	if second.SessionID() != "" {
 		t.Fatalf("expected no resumed session, got %q", second.SessionID())
+	}
+}
+
+func TestStoreListsEndedSessionsWithScores(t *testing.T) {
+	s := newTestStore(t)
+
+	firstID, err := s.StartSession()
+	if err != nil {
+		t.Fatalf("StartSession first: %v", err)
+	}
+	if err := s.SaveMessage("user", "first"); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+	if err := s.EndSession(); err != nil {
+		t.Fatalf("EndSession first: %v", err)
+	}
+	time.Sleep(2 * time.Millisecond)
+
+	secondID, err := s.StartSession()
+	if err != nil {
+		t.Fatalf("StartSession second: %v", err)
+	}
+	if err := s.SaveMessage("user", "second"); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+	if err := s.EndSession(); err != nil {
+		t.Fatalf("EndSession second: %v", err)
+	}
+	if err := s.SaveScore(Score{
+		SessionID:  secondID,
+		Overall:    88,
+		Dimensions: []DimensionScore{{Name: "depth", Score: 90}},
+	}); err != nil {
+		t.Fatalf("SaveScore: %v", err)
+	}
+
+	activeID, err := s.StartSession()
+	if err != nil {
+		t.Fatalf("StartSession active: %v", err)
+	}
+
+	list, err := s.ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expected 2 ended sessions, got %d: %+v", len(list), list)
+	}
+	if list[0].ID != secondID || !list[0].Scored || list[0].Overall != 88 {
+		t.Fatalf("unexpected first session: %+v", list[0])
+	}
+	if list[1].ID != firstID || list[1].Scored {
+		t.Fatalf("unexpected second session: %+v", list[1])
+	}
+
+	exists, err := s.SessionExists(activeID)
+	if err != nil || !exists {
+		t.Fatalf("expected active session exists, exists=%v err=%v", exists, err)
+	}
+	exists, err = s.SessionExists("missing")
+	if err != nil || exists {
+		t.Fatalf("expected missing session absent, exists=%v err=%v", exists, err)
 	}
 }

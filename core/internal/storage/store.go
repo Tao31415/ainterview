@@ -12,9 +12,19 @@ import (
 
 // Message is a persisted conversation turn.
 type Message struct {
+	ID        int64
 	Role      string
 	Content   string
 	CreatedAt time.Time
+}
+
+// SessionSummary describes an ended session and its latest score.
+type SessionSummary struct {
+	ID        string
+	StartedAt time.Time
+	EndedAt   time.Time
+	Overall   float64
+	Scored    bool
 }
 
 // DimensionScore is a per-dimension score.
@@ -206,7 +216,7 @@ func (s *Store) AppendAudio(data []byte) error {
 // Messages returns the persisted messages for a session, in order.
 func (s *Store) Messages(sessionID string) ([]Message, error) {
 	rows, err := s.db.Query(
-		`SELECT role, content, created_at FROM messages WHERE session_id = ? ORDER BY id`,
+		`SELECT id, role, content, created_at FROM messages WHERE session_id = ? ORDER BY id`,
 		sessionID,
 	)
 	if err != nil {
@@ -218,7 +228,7 @@ func (s *Store) Messages(sessionID string) ([]Message, error) {
 	for rows.Next() {
 		var m Message
 		var created int64
-		if err := rows.Scan(&m.Role, &m.Content, &created); err != nil {
+		if err := rows.Scan(&m.ID, &m.Role, &m.Content, &created); err != nil {
 			return nil, err
 		}
 		m.CreatedAt = time.UnixMilli(created)
@@ -330,4 +340,52 @@ func (s *Store) LatestEndedSessionID() (string, error) {
 		return "", fmt.Errorf("query latest ended session: %w", err)
 	}
 	return id, nil
+}
+
+// ListSessions returns ended sessions ordered most-recently-ended first, each
+// paired with its latest score when present.
+func (s *Store) ListSessions() ([]SessionSummary, error) {
+	rows, err := s.db.Query(`
+		SELECT s.id, s.started_at, s.ended_at, sc.overall
+		FROM sessions s
+		LEFT JOIN scores sc ON sc.id = (
+			SELECT id FROM scores WHERE session_id = s.id ORDER BY id DESC LIMIT 1
+		)
+		WHERE s.ended_at IS NOT NULL
+		ORDER BY s.ended_at DESC, s.started_at DESC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("query sessions: %w", err)
+	}
+	defer rows.Close()
+	out := []SessionSummary{}
+	for rows.Next() {
+		var item SessionSummary
+		var started, ended int64
+		var overall sql.NullFloat64
+		if err := rows.Scan(&item.ID, &started, &ended, &overall); err != nil {
+			return nil, fmt.Errorf("scan session: %w", err)
+		}
+		item.StartedAt = time.UnixMilli(started)
+		item.EndedAt = time.UnixMilli(ended)
+		if overall.Valid {
+			item.Scored = true
+			item.Overall = overall.Float64
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// SessionExists reports whether a session with the given ID exists.
+func (s *Store) SessionExists(id string) (bool, error) {
+	var one int
+	err := s.db.QueryRow(`SELECT 1 FROM sessions WHERE id = ? LIMIT 1`, id).Scan(&one)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("query session: %w", err)
+	}
+	return true, nil
 }

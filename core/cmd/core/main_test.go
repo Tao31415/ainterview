@@ -185,3 +185,88 @@ func TestScoreHandlerReturnsLatestScore(t *testing.T) {
 		t.Fatalf("unexpected score details: %+v", got)
 	}
 }
+
+func TestSessionsHandlersListAndDetail(t *testing.T) {
+	dir := t.TempDir()
+	store, err := storage.NewStore(dir+"/test.db", dir+"/audio")
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	firstID, err := store.StartSession()
+	if err != nil {
+		t.Fatalf("StartSession first: %v", err)
+	}
+	if err := store.SaveMessage("user", "first question"); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+	if err := store.EndSession(); err != nil {
+		t.Fatalf("EndSession first: %v", err)
+	}
+	secondID, err := store.StartSession()
+	if err != nil {
+		t.Fatalf("StartSession second: %v", err)
+	}
+	if err := store.SaveMessage("user", "second question"); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+	if err := store.SaveMessage("assistant", "second answer"); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+	if err := store.EndSession(); err != nil {
+		t.Fatalf("EndSession second: %v", err)
+	}
+	if err := store.SaveScore(storage.Score{
+		SessionID:  secondID,
+		Overall:    91,
+		Dimensions: []storage.DimensionScore{{Name: "depth", Score: 92}},
+	}); err != nil {
+		t.Fatalf("SaveScore: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	sessionsHandler(store)(rec, httptest.NewRequest(http.MethodGet, "/sessions", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var list []sessionSummaryResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode sessions: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expected 2 sessions, got %+v", list)
+	}
+	byID := map[string]sessionSummaryResponse{}
+	for _, item := range list {
+		byID[item.SessionID] = item
+	}
+	if got := byID[secondID]; !got.Scored || got.Overall != 91 {
+		t.Fatalf("unexpected scored session: %+v", got)
+	}
+	if got := byID[firstID]; got.Scored {
+		t.Fatalf("expected unscored first session, got %+v", got)
+	}
+
+	rec = httptest.NewRecorder()
+	sessionDetailHandler(store)(rec, httptest.NewRequest(http.MethodGet, "/sessions/"+secondID, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("detail status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var detail sessionDetailResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if detail.SessionID != secondID || len(detail.Messages) != 2 || detail.Score == nil || detail.Score.Overall != 91 {
+		t.Fatalf("unexpected detail: %+v", detail)
+	}
+	if detail.Messages[0].ID == 0 || detail.Messages[0].Text != "second question" {
+		t.Fatalf("unexpected detail messages: %+v", detail.Messages)
+	}
+
+	rec = httptest.NewRecorder()
+	sessionDetailHandler(store)(rec, httptest.NewRequest(http.MethodGet, "/sessions/missing", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing session, got %d", rec.Code)
+	}
+}

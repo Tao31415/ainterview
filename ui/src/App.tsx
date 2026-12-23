@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type AudioPipe, createAudioPipe } from "./audio";
 import { type SessionSnapshotData, useTransport } from "./transport";
 
@@ -58,6 +58,26 @@ interface ScoreResult {
   created_at: number;
 }
 
+interface SessionSummary {
+  session_id: string;
+  started_at: number;
+  ended_at: number;
+  overall: number;
+  scored: boolean;
+}
+
+interface SessionMessage {
+  id: number;
+  role: string;
+  text: string;
+}
+
+interface SessionDetail {
+  session_id: string;
+  messages: SessionMessage[];
+  score: ScoreResult | null;
+}
+
 async function fetchHealth(): Promise<string> {
   const res = await fetch("/healthz");
   if (!res.ok) {
@@ -85,6 +105,22 @@ async function fetchScore(): Promise<ScoreResult | null> {
   return res.json();
 }
 
+async function fetchSessions(): Promise<SessionSummary[]> {
+  const res = await fetch("/sessions");
+  if (!res.ok) {
+    throw new Error(`sessions fetch failed: ${res.status}`);
+  }
+  return res.json();
+}
+
+async function fetchSessionDetail(sessionID: string): Promise<SessionDetail> {
+  const res = await fetch(`/sessions/${encodeURIComponent(sessionID)}`);
+  if (!res.ok) {
+    throw new Error(`session detail fetch failed: ${res.status}`);
+  }
+  return res.json();
+}
+
 export default function App() {
   const health = useQuery({
     queryKey: ["health"],
@@ -101,6 +137,11 @@ export default function App() {
   const [scoreError, setScoreError] = useState<string | null>(null);
   const [hasEndedSession, setHasEndedSession] = useState(false);
   const [sessionStatus, setSessionStatus] = useState("idle");
+  const [history, setHistory] = useState<SessionSummary[]>([]);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [selectedSession, setSelectedSession] = useState<SessionDetail | null>(
+    null,
+  );
   const processedRef = useRef(0);
   const turnIdRef = useRef(0);
   const scoringRef = useRef(false);
@@ -160,6 +201,24 @@ export default function App() {
     send({ type: "score.rerun" });
   }
 
+  const reloadHistory = useCallback(async () => {
+    try {
+      setHistory(await fetchSessions());
+      setHistoryError(null);
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  async function openSession(sessionID: string) {
+    try {
+      setHistoryError(null);
+      setSelectedSession(await fetchSessionDetail(sessionID));
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   const bargeInCount = useMemo(
     () => events.filter((env) => env.type === "barge-in").length,
     [events],
@@ -187,10 +246,11 @@ export default function App() {
           setScoreError(err instanceof Error ? err.message : String(err));
         }
       });
+    reloadHistory();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [reloadHistory]);
 
   useEffect(() => {
     for (let i = processedRef.current; i < events.length; i++) {
@@ -222,6 +282,7 @@ export default function App() {
             .catch((err) => {
               setScoreError(err instanceof Error ? err.message : String(err));
             });
+          reloadHistory();
         }
       } else if (env.type === "session.status") {
         const data = env.data as { status?: string } | undefined;
@@ -262,6 +323,7 @@ export default function App() {
           scoringRef.current = false;
           setScoring(false);
           setScoreError(null);
+          reloadHistory();
         }
       } else if (env.type === "session.idle") {
         setSessionStatus("idle");
@@ -278,7 +340,7 @@ export default function App() {
       }
       processedRef.current = i + 1;
     }
-  }, [events]);
+  }, [events, reloadHistory]);
 
   return (
     <main className="container">
@@ -395,6 +457,60 @@ export default function App() {
         >
           重新评分
         </button>
+
+        <h3>历史会话</h3>
+        {historyError ? (
+          <p className="error">历史加载失败：{historyError}</p>
+        ) : null}
+        {history.length === 0 ? (
+          <p className="note">暂无历史会话</p>
+        ) : (
+          <ul className="history-list">
+            {history.map((item) => (
+              <li key={item.session_id}>
+                <button
+                  type="button"
+                  className="history-item"
+                  onClick={() => openSession(item.session_id)}
+                >
+                  {new Date(item.ended_at).toLocaleString()} ·{" "}
+                  {item.scored ? `总分 ${item.overall.toFixed(1)}` : "未评分"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {selectedSession ? (
+          <div className="history-detail" data-testid="history-detail">
+            <h4>历史会话 {selectedSession.session_id}</h4>
+            {selectedSession.score ? (
+              <>
+                <p>总分：{selectedSession.score.overall.toFixed(1)}</p>
+                <ul className="score-dimensions">
+                  {selectedSession.score.dimensions.map((dimension) => (
+                    <li key={dimension.name} className="score-row">
+                      <span>{dimension.name}</span>
+                      <span>{dimension.score.toFixed(1)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <p>未评分</p>
+            )}
+            <ul className="history-messages">
+              {selectedSession.messages.map((message) => (
+                <li key={message.id}>
+                  <span className="turn-role">{message.role}</span>{" "}
+                  <span>{message.text}</span>
+                </li>
+              ))}
+            </ul>
+            <button type="button" onClick={() => setSelectedSession(null)}>
+              关闭
+            </button>
+          </div>
+        ) : null}
       </div>
 
       <h2>配置</h2>
