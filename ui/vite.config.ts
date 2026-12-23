@@ -40,6 +40,10 @@ export default defineConfig({
         target: coreTarget,
         changeOrigin: true,
       },
+      "/sessions": {
+        target: coreTarget,
+        changeOrigin: true,
+      },
       "/ws": {
         target: wsTarget,
         ws: true,
