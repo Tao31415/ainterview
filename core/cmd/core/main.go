@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -58,6 +59,8 @@ func main() {
 	mux.HandleFunc("/healthz", healthHandler)
 	mux.HandleFunc("/config", configHandler(cfg))
 	mux.HandleFunc("/score", scoreHandler(store))
+	mux.HandleFunc("/sessions", sessionsHandler(store))
+	mux.HandleFunc("/sessions/", sessionDetailHandler(store))
 	mux.HandleFunc("/ws", transport.NewServer(llm, asr, tts, sess, store, cfg.Interview, scorer, cfg.VAD, cfg.TTS.SampleRate).Handle)
 
 	srv := &http.Server{
@@ -159,6 +162,19 @@ type scoreResponse struct {
 	CreatedAt  int64                    `json:"created_at"`
 }
 
+func toScoreResponse(sc storage.Score) scoreResponse {
+	dims := make([]scoreDimensionResponse, 0, len(sc.Dimensions))
+	for _, d := range sc.Dimensions {
+		dims = append(dims, scoreDimensionResponse{Name: d.Name, Score: d.Score})
+	}
+	return scoreResponse{
+		SessionID:  sc.SessionID,
+		Overall:    sc.Overall,
+		Dimensions: dims,
+		CreatedAt:  sc.CreatedAt.UnixMilli(),
+	}
+}
+
 // scoreHandler returns the most recently saved score for display in the UI,
 // or 404 when no session has been scored yet.
 func scoreHandler(store *storage.Store) http.HandlerFunc {
@@ -172,17 +188,96 @@ func scoreHandler(store *storage.Store) http.HandlerFunc {
 			http.Error(w, "no score yet", http.StatusNotFound)
 			return
 		}
-		dims := make([]scoreDimensionResponse, 0, len(sc.Dimensions))
-		for _, d := range sc.Dimensions {
-			dims = append(dims, scoreDimensionResponse{Name: d.Name, Score: d.Score})
-		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(scoreResponse{
-			SessionID:  sc.SessionID,
-			Overall:    sc.Overall,
-			Dimensions: dims,
-			CreatedAt:  sc.CreatedAt.UnixMilli(),
+		_ = json.NewEncoder(w).Encode(toScoreResponse(sc))
+	}
+}
+
+type sessionSummaryResponse struct {
+	SessionID string  `json:"session_id"`
+	StartedAt int64   `json:"started_at"`
+	EndedAt   int64   `json:"ended_at"`
+	Overall   float64 `json:"overall"`
+	Scored    bool    `json:"scored"`
+}
+
+type sessionMessageResponse struct {
+	ID   int64  `json:"id"`
+	Role string `json:"role"`
+	Text string `json:"text"`
+}
+
+type sessionDetailResponse struct {
+	SessionID string                   `json:"session_id"`
+	Messages  []sessionMessageResponse `json:"messages"`
+	Score     *scoreResponse           `json:"score"`
+}
+
+// sessionsHandler lists ended sessions with their latest score summary.
+func sessionsHandler(store *storage.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		items, err := store.ListSessions()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		out := make([]sessionSummaryResponse, 0, len(items))
+		for _, item := range items {
+			out = append(out, sessionSummaryResponse{
+				SessionID: item.ID,
+				StartedAt: item.StartedAt.UnixMilli(),
+				EndedAt:   item.EndedAt.UnixMilli(),
+				Overall:   item.Overall,
+				Scored:    item.Scored,
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(out)
+	}
+}
+
+// sessionDetailHandler returns one session's transcript and latest score.
+func sessionDetailHandler(store *storage.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/sessions/")
+		if id == "" || strings.Contains(id, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		exists, err := store.SessionExists(id)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if !exists {
+			http.NotFound(w, r)
+			return
+		}
+		msgs, err := store.Messages(id)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		messages := make([]sessionMessageResponse, 0, len(msgs))
+		for _, m := range msgs {
+			messages = append(messages, sessionMessageResponse{ID: m.ID, Role: m.Role, Text: m.Content})
+		}
+		var score *scoreResponse
+		sc, err := store.Score(id)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if sc.SessionID != "" {
+			resp := toScoreResponse(sc)
+			score = &resp
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(sessionDetailResponse{
+			SessionID: id,
+			Messages:  messages,
+			Score:     score,
 		})
 	}
 }
