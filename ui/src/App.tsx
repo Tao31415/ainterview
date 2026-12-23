@@ -29,6 +29,18 @@ interface Turn {
   text: string;
 }
 
+interface ScoreDimension {
+  name: string;
+  score: number;
+}
+
+interface ScoreResult {
+  session_id: string;
+  overall: number;
+  dimensions: ScoreDimension[];
+  created_at: number;
+}
+
 async function fetchHealth(): Promise<string> {
   const res = await fetch("/healthz");
   if (!res.ok) {
@@ -45,6 +57,17 @@ async function fetchConfig(): Promise<AppConfig> {
   return res.json();
 }
 
+async function fetchScore(): Promise<ScoreResult | null> {
+  const res = await fetch("/score");
+  if (res.status === 404) {
+    return null;
+  }
+  if (!res.ok) {
+    throw new Error(`score fetch failed: ${res.status}`);
+  }
+  return res.json();
+}
+
 export default function App() {
   const health = useQuery({
     queryKey: ["health"],
@@ -56,8 +79,13 @@ export default function App() {
   const [message, setMessage] = useState("");
   const [audioError, setAudioError] = useState<string | null>(null);
   const [transcript, setTranscript] = useState<Turn[]>([]);
+  const [score, setScore] = useState<ScoreResult | null | undefined>(undefined);
+  const [scoring, setScoring] = useState(false);
+  const [scoreError, setScoreError] = useState<string | null>(null);
+  const [hasEndedSession, setHasEndedSession] = useState(false);
   const processedRef = useRef(0);
   const turnIdRef = useRef(0);
+  const scoringRef = useRef(false);
 
   const { status, events, send, sendBinary } = useTransport((data) => {
     audioPipeRef.current?.play(data);
@@ -104,6 +132,16 @@ export default function App() {
     send({ type: "session.start" });
   }
 
+  function rerunScore() {
+    if (status !== "open" || scoring) {
+      return;
+    }
+    setScoreError(null);
+    scoringRef.current = true;
+    setScoring(true);
+    send({ type: "score.rerun" });
+  }
+
   const bargeInCount = useMemo(
     () => events.filter((env) => env.type === "barge-in").length,
     [events],
@@ -113,6 +151,28 @@ export default function App() {
     queryKey: ["config"],
     queryFn: fetchConfig,
   });
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchScore()
+      .then((data) => {
+        if (cancelled) {
+          return;
+        }
+        setScore(data);
+        if (data) {
+          setHasEndedSession(true);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setScoreError(err instanceof Error ? err.message : String(err));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     for (let i = processedRef.current; i < events.length; i++) {
@@ -143,6 +203,26 @@ export default function App() {
         });
       } else if (env.type === "barge-in") {
         audioPipeRef.current?.stopPlayback();
+      } else if (env.type === "score.result") {
+        const data = env.data as ScoreResult | undefined;
+        if (data) {
+          setScore(data);
+          setHasEndedSession(true);
+          scoringRef.current = false;
+          setScoring(false);
+          setScoreError(null);
+        }
+      } else if (env.type === "session.idle") {
+        setHasEndedSession(true);
+        scoringRef.current = true;
+        setScoring(true);
+        setScoreError(null);
+      } else if (env.type === "error" && scoringRef.current) {
+        const message =
+          (env.data as { message?: string } | undefined)?.message ?? "评分失败";
+        setScoreError(message);
+        scoringRef.current = false;
+        setScoring(false);
       }
       processedRef.current = i + 1;
     }
@@ -213,6 +293,46 @@ export default function App() {
                 <span className="turn-text">{turn.text}</span>
               </div>
             ))}
+      </div>
+
+      <h2>面试评分</h2>
+      <div className="score" data-testid="score-panel">
+        {scoring ? (
+          <p>评分中…</p>
+        ) : scoreError ? (
+          <p className="error" data-testid="score-error">
+            评分失败：{scoreError}
+          </p>
+        ) : score === undefined ? (
+          <p>评分加载中…</p>
+        ) : score === null ? (
+          <p data-testid="score-empty">暂无评分</p>
+        ) : (
+          <>
+            <p className="score-overall" data-testid="score-overall">
+              总分：{score.overall.toFixed(1)}
+            </p>
+            <ul className="score-dimensions">
+              {score.dimensions.map((dimension) => (
+                <li key={dimension.name} className="score-row">
+                  <span>{dimension.name}</span>
+                  <span>{dimension.score.toFixed(1)}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="note">
+              会话 {score.session_id} ·{" "}
+              {new Date(score.created_at).toLocaleString()}
+            </p>
+          </>
+        )}
+        <button
+          type="button"
+          onClick={rerunScore}
+          disabled={status !== "open" || scoring || !hasEndedSession}
+        >
+          重新评分
+        </button>
       </div>
 
       <h2>配置</h2>

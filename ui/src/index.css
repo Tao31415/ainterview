@@ -91,3 +91,29 @@ textarea {
   font-size: 0.85rem;
   color: #b91c1c;
 }
+
+.score {
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 0.5rem;
+  padding: 0.75rem 1rem;
+}
+
+.score-overall {
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: #111827;
+}
+
+.score-dimensions {
+  list-style: none;
+  padding: 0;
+  margin: 0.5rem 0;
+}
+
+.score-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 0.25rem 0;
+  border-bottom: 1px solid #e5e7eb;
+}
