@@ -169,3 +169,82 @@ func TestStoreLatestScoreAndEndedSession(t *testing.T) {
 		t.Fatalf("expected latest ended session %q, got %q", id, got)
 	}
 }
+
+func TestStoreResumesOpenSessionAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "test.db")
+	audioDir := filepath.Join(dir, "audio")
+
+	first, err := NewStore(dbPath, audioDir)
+	if err != nil {
+		t.Fatalf("NewStore first: %v", err)
+	}
+	id, err := first.StartSession()
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	if err := first.SaveMessage("user", "hello"); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+	if err := first.AppendAudio([]byte{1, 2}); err != nil {
+		t.Fatalf("AppendAudio: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("Close first: %v", err)
+	}
+
+	second, err := NewStore(dbPath, audioDir)
+	if err != nil {
+		t.Fatalf("NewStore second: %v", err)
+	}
+	if second.SessionID() != id {
+		t.Fatalf("expected resumed session %q, got %q", id, second.SessionID())
+	}
+	msgs, err := second.Messages(id)
+	if err != nil || len(msgs) != 1 || msgs[0].Content != "hello" {
+		t.Fatalf("expected persisted message after resume, got %+v err=%v", msgs, err)
+	}
+	if err := second.AppendAudio([]byte{3, 4}); err != nil {
+		t.Fatalf("AppendAudio after resume: %v", err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatalf("Close second: %v", err)
+	}
+
+	audio, err := os.ReadFile(filepath.Join(audioDir, id+".pcm"))
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if string(audio) != string([]byte{1, 2, 3, 4}) {
+		t.Fatalf("expected appended audio 1,2,3,4, got %v", audio)
+	}
+}
+
+func TestStoreDoesNotResumeEndedSession(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "test.db")
+	audioDir := filepath.Join(dir, "audio")
+
+	first, err := NewStore(dbPath, audioDir)
+	if err != nil {
+		t.Fatalf("NewStore first: %v", err)
+	}
+	if _, err := first.StartSession(); err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	if err := first.EndSession(); err != nil {
+		t.Fatalf("EndSession: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("Close first: %v", err)
+	}
+
+	second, err := NewStore(dbPath, audioDir)
+	if err != nil {
+		t.Fatalf("NewStore second: %v", err)
+	}
+	t.Cleanup(func() { second.Close() })
+	if second.SessionID() != "" {
+		t.Fatalf("expected no resumed session, got %q", second.SessionID())
+	}
+}
