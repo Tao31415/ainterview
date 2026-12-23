@@ -9,13 +9,30 @@ interface RubricDimension {
   criteria: string;
 }
 
+interface ProviderConfig {
+  provider: string;
+  base_url: string;
+  model: string;
+  api_key_set: boolean;
+}
+
+interface TTSConfig extends ProviderConfig {
+  voice: string;
+  format: string;
+  sample_rate: number;
+}
+
+interface VADConfig {
+  threshold: number;
+  silence_ms: number;
+  sample_rate: number;
+}
+
 interface AppConfig {
-  llm: {
-    provider: string;
-    base_url: string;
-    model: string;
-    api_key_set: boolean;
-  };
+  llm: ProviderConfig;
+  asr: ProviderConfig;
+  tts: TTSConfig;
+  vad: VADConfig;
   interview: {
     persona: string;
     rubric: RubricDimension[];
@@ -431,6 +448,75 @@ function ConfigPanel({
           readOnly
         />
       </label>
+
+      <h3>ASR</h3>
+      <label>
+        Provider
+        <input defaultValue={config.asr.provider} readOnly />
+      </label>
+      <label>
+        Base URL
+        <input defaultValue={config.asr.base_url} readOnly />
+      </label>
+      <label>
+        Model
+        <input defaultValue={config.asr.model} readOnly />
+      </label>
+      <label>
+        API Key
+        <input
+          defaultValue={config.asr.api_key_set ? "已配置" : "未配置"}
+          readOnly
+        />
+      </label>
+
+      <h3>TTS</h3>
+      <label>
+        Provider
+        <input defaultValue={config.tts.provider} readOnly />
+      </label>
+      <label>
+        Base URL
+        <input defaultValue={config.tts.base_url} readOnly />
+      </label>
+      <label>
+        Model
+        <input defaultValue={config.tts.model} readOnly />
+      </label>
+      <label>
+        Voice
+        <input defaultValue={config.tts.voice} readOnly />
+      </label>
+      <label>
+        Format
+        <input defaultValue={config.tts.format} readOnly />
+      </label>
+      <label>
+        Sample Rate
+        <input defaultValue={String(config.tts.sample_rate)} readOnly />
+      </label>
+      <label>
+        API Key
+        <input
+          defaultValue={config.tts.api_key_set ? "已配置" : "未配置"}
+          readOnly
+        />
+      </label>
+
+      <h3>VAD</h3>
+      <label>
+        Threshold
+        <input defaultValue={String(config.vad.threshold)} readOnly />
+      </label>
+      <label>
+        Silence (ms)
+        <input defaultValue={String(config.vad.silence_ms)} readOnly />
+      </label>
+      <label>
+        Sample Rate
+        <input defaultValue={String(config.vad.sample_rate)} readOnly />
+      </label>
+
       <p className="note">
         配置由 Core 启动时从 YAML / 环境变量加载，修改后需重启 Core 生效。
       </p>
