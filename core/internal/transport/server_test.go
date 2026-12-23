@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -510,26 +512,169 @@ func TestTransportScoresSessionOnEnd(t *testing.T) {
 	}
 
 	sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
-	_ = readEnvelope(t, conn) // session.idle
+	if env := readEnvelope(t, conn); env.Type != FrameSessionIdle {
+		t.Fatalf("expected session.idle, got %s", env.Type)
+	}
+	env := readEnvelope(t, conn)
+	if env.Type != FrameScoreResult {
+		t.Fatalf("expected score.result, got %s", env.Type)
+	}
+	payload, ok := env.Data.(map[string]any)
+	if !ok {
+		t.Fatalf("expected score payload, got %v", env.Data)
+	}
+	if payload["session_id"] != id || payload["overall"].(float64) != 90 {
+		t.Fatalf("unexpected score payload: %v", payload)
+	}
+	if payload["created_at"].(float64) <= 0 {
+		t.Fatalf("expected created_at to be set, got %v", payload["created_at"])
+	}
+	dims, ok := payload["dimensions"].([]any)
+	if !ok || len(dims) != 1 {
+		t.Fatalf("unexpected dimensions payload: %v", payload["dimensions"])
+	}
+	first := dims[0].(map[string]any)
+	if first["name"] != "depth" || first["score"].(float64) != 90 {
+		t.Fatalf("unexpected dimension: %v", first)
+	}
 
-	// Scoring runs asynchronously; poll for the persisted score.
-	deadline := time.Now().Add(3 * time.Second)
-	var score storage.Score
-	for time.Now().Before(deadline) {
-		score, err = store.Score(id)
-		if err != nil {
-			t.Fatalf("Score: %v", err)
-		}
-		if score.Overall != 0 {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
+	score, err := store.Score(id)
+	if err != nil {
+		t.Fatalf("Score: %v", err)
 	}
-	if score.Overall != 90 {
-		t.Fatalf("expected overall score 90, got %+v", score)
+	if score.Overall != 90 || len(score.Dimensions) != 1 || score.Dimensions[0].Name != "depth" {
+		t.Fatalf("unexpected stored score: %+v", score)
 	}
-	if len(score.Dimensions) != 1 || score.Dimensions[0].Name != "depth" {
-		t.Fatalf("unexpected dimensions: %+v", score.Dimensions)
+}
+
+type countingScoringLLM struct {
+	calls atomic.Int32
+}
+
+func (c *countingScoringLLM) StreamChat(_ context.Context, _ string, _ []model.Message, onDelta func(string) error) error {
+	n := c.calls.Add(1)
+	return onDelta(fmt.Sprintf(`{"overall": %d, "dimensions": [{"name": "depth", "score": %d}]}`, 80+n, 80+n))
+}
+
+func TestTransportScoreRerun(t *testing.T) {
+	store := newTestStore(t)
+	llm := &countingScoringLLM{}
+	scorer := analysis.NewScorer(llm, nil)
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
+	t.Cleanup(srv.Close)
+
+	url := "ws" + srv.URL[len("http"):] + "/ws"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
+	_ = readEnvelope(t, conn) // hello
+
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+	_ = readEnvelope(t, conn) // session.status
+	id := store.SessionID()
+	if id == "" {
+		t.Fatalf("expected active session ID")
+	}
+
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
+	if env := readEnvelope(t, conn); env.Type != FrameSessionIdle {
+		t.Fatalf("expected session.idle, got %s", env.Type)
+	}
+	first := readEnvelope(t, conn)
+	if first.Type != FrameScoreResult {
+		t.Fatalf("expected first score.result, got %s", first.Type)
+	}
+	if overall := first.Data.(map[string]any)["overall"].(float64); overall != 81 {
+		t.Fatalf("expected first score 81, got %v", overall)
+	}
+
+	sendEnvelope(t, conn, Envelope{Type: FrameScoreRerun})
+	second := readEnvelope(t, conn)
+	if second.Type != FrameScoreResult {
+		t.Fatalf("expected rerun score.result, got %s", second.Type)
+	}
+	payload := second.Data.(map[string]any)
+	if payload["session_id"] != id || payload["overall"].(float64) != 82 {
+		t.Fatalf("unexpected rerun payload: %v", payload)
+	}
+	if llm.calls.Load() != 2 {
+		t.Fatalf("expected 2 scoring calls, got %d", llm.calls.Load())
+	}
+	score, err := store.Score(id)
+	if err != nil {
+		t.Fatalf("Score: %v", err)
+	}
+	if score.Overall != 82 || len(score.Dimensions) != 1 || score.Dimensions[0].Score != 82 {
+		t.Fatalf("expected latest-only stored score, got %+v", score)
+	}
+}
+
+func TestTransportScoreRerunWithoutEndedSession(t *testing.T) {
+	store := newTestStore(t)
+	scorer := analysis.NewScorer(scoringLLM{}, nil)
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
+	t.Cleanup(srv.Close)
+
+	url := "ws" + srv.URL[len("http"):] + "/ws"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
+	_ = readEnvelope(t, conn) // hello
+
+	sendEnvelope(t, conn, Envelope{Type: FrameScoreRerun})
+	env := readEnvelope(t, conn)
+	if env.Type != FrameError {
+		t.Fatalf("expected error frame, got %s", env.Type)
+	}
+	msg, _ := env.Data.(map[string]any)["message"].(string)
+	if !strings.Contains(msg, "no ended session") {
+		t.Fatalf("expected no-ended-session error, got %q", msg)
+	}
+}
+
+type failingScoringLLM struct{}
+
+func (failingScoringLLM) StreamChat(_ context.Context, _ string, _ []model.Message, onDelta func(string) error) error {
+	return onDelta("not json")
+}
+
+func TestTransportScoringFailureEmitsError(t *testing.T) {
+	store := newTestStore(t)
+	scorer := analysis.NewScorer(failingScoringLLM{}, nil)
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
+	t.Cleanup(srv.Close)
+
+	url := "ws" + srv.URL[len("http"):] + "/ws"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
+	_ = readEnvelope(t, conn) // hello
+
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+	_ = readEnvelope(t, conn) // session.status
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
+	if env := readEnvelope(t, conn); env.Type != FrameSessionIdle {
+		t.Fatalf("expected session.idle, got %s", env.Type)
+	}
+	env := readEnvelope(t, conn)
+	if env.Type != FrameError {
+		t.Fatalf("expected scoring error frame, got %s", env.Type)
+	}
+	msg, _ := env.Data.(map[string]any)["message"].(string)
+	if !strings.Contains(msg, "scoring failed") {
+		t.Fatalf("expected scoring failed message, got %q", msg)
 	}
 }
 

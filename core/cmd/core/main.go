@@ -48,6 +48,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", healthHandler)
 	mux.HandleFunc("/config", configHandler(cfg))
+	mux.HandleFunc("/score", scoreHandler(store))
 	mux.HandleFunc("/ws", transport.NewServer(llm, asr, tts, sess, store, cfg.Interview, scorer, cfg.VAD, cfg.TTS.SampleRate).Handle)
 
 	srv := &http.Server{
@@ -105,6 +106,46 @@ func configHandler(cfg *config.Config) http.HandlerFunc {
 				APIKeySet: cfg.LLM.APIKey != "",
 			},
 			Interview: cfg.Interview,
+		})
+	}
+}
+
+type scoreDimensionResponse struct {
+	Name  string  `json:"name"`
+	Score float64 `json:"score"`
+}
+
+type scoreResponse struct {
+	SessionID  string                   `json:"session_id"`
+	Overall    float64                  `json:"overall"`
+	Dimensions []scoreDimensionResponse `json:"dimensions"`
+	CreatedAt  int64                    `json:"created_at"`
+}
+
+// scoreHandler returns the most recently saved score for display in the UI,
+// or 404 when no session has been scored yet.
+func scoreHandler(store *storage.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sc, err := store.LatestScore()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if sc.SessionID == "" {
+			http.Error(w, "no score yet", http.StatusNotFound)
+			return
+		}
+		dims := make([]scoreDimensionResponse, 0, len(sc.Dimensions))
+		for _, d := range sc.Dimensions {
+			dims = append(dims, scoreDimensionResponse{Name: d.Name, Score: d.Score})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(scoreResponse{
+			SessionID:  sc.SessionID,
+			Overall:    sc.Overall,
+			Dimensions: dims,
+			CreatedAt:  sc.CreatedAt.UnixMilli(),
 		})
 	}
 }

@@ -4,12 +4,14 @@ export type FrameType =
   | "session.start"
   | "session.end"
   | "chat.send"
+  | "score.rerun"
   | "hello"
   | "session.status"
   | "session.idle"
   | "llm.delta"
   | "llm.done"
   | "asr.result"
+  | "score.result"
   | "barge-in"
   | "error";
 
