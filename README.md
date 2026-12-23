@@ -37,6 +37,8 @@ UI 需要支持 WebCodecs `AudioEncoder`/`AudioDecoder` 的浏览器（Chrome/Ed
 
 会话结束（`session.end`）后 Core 异步评分并写回 SQLite，通过 WebSocket `score.result` 推送；`GET /score` 返回最近一场已结束会话的最新评分（无评分返回 404）。UI 展示总分与各维度分，并可通过 `score.rerun` 重评最近一场已结束会话（使用 Core 启动时加载的模型与 rubric）。
 
+历史会话：`GET /sessions` 返回已结束会话列表及最新评分摘要，`GET /sessions/{id}` 返回对应完整转录与评分；UI 可点击历史会话查看详情。
+
 ### UI 进程
 
 ```bash
