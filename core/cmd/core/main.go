@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -32,11 +33,7 @@ func main() {
 		log.Printf("core: config load failed (%v), using defaults", err)
 		cfg = config.Default()
 	}
-	llm := model.NewLLMClient(cfg.LLM)
-	asr := model.NewASRClient(cfg.ASR)
-	tts := model.NewTTSClient(cfg.TTS)
 	sess := session.NewSession(0)
-	scorer := analysis.NewScorer(llm, cfg.Interview.Rubric)
 	store, err := storage.NewStore(
 		filepath.Join(dataDir, "ainterview.db"),
 		filepath.Join(dataDir, "audio"),
@@ -54,14 +51,16 @@ func main() {
 			}
 		}
 	}
+	app := &coreApp{sess: sess, store: store, configPath: configPath}
+	app.rebuild(cfg)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", healthHandler)
-	mux.HandleFunc("/config", configHandler(cfg))
+	mux.HandleFunc("/config", app.handleConfig)
 	mux.HandleFunc("/score", scoreHandler(store))
 	mux.HandleFunc("/sessions", sessionsHandler(store))
 	mux.HandleFunc("/sessions/", sessionDetailHandler(store))
-	mux.HandleFunc("/ws", transport.NewServer(llm, asr, tts, sess, store, cfg.Interview, scorer, cfg.VAD, cfg.TTS.SampleRate).Handle)
+	mux.HandleFunc("/ws", app.handleWS)
 
 	srv := &http.Server{
 		Addr:              addr,
@@ -94,59 +93,148 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte("ok"))
 }
 
+type coreApp struct {
+	mu         sync.RWMutex
+	updateMu   sync.Mutex
+	cfg        *config.Config
+	ws         *transport.Server
+	sess       *session.Session
+	store      *storage.Store
+	configPath string
+}
+
+func (a *coreApp) currentConfig() *config.Config {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.cfg
+}
+
+func (a *coreApp) rebuild(cfg *config.Config) {
+	llm := model.NewLLMClient(cfg.LLM)
+	asr := model.NewASRClient(cfg.ASR)
+	tts := model.NewTTSClient(cfg.TTS)
+	scorer := analysis.NewScorer(llm, cfg.Interview.Rubric)
+	server := transport.NewServer(llm, asr, tts, a.sess, a.store, cfg.Interview, scorer, cfg.VAD, cfg.TTS.SampleRate)
+	a.mu.Lock()
+	a.cfg = cfg
+	a.ws = server
+	a.mu.Unlock()
+}
+
+func (a *coreApp) handleWS(w http.ResponseWriter, r *http.Request) {
+	a.mu.RLock()
+	server := a.ws
+	a.mu.RUnlock()
+	server.Handle(w, r)
+}
+
+func (a *coreApp) handleConfig(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeConfigView(w, a.currentConfig())
+	case http.MethodPut:
+		a.updateConfig(w, r)
+	default:
+		w.Header().Set("Allow", "GET, PUT")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (a *coreApp) updateConfig(w http.ResponseWriter, r *http.Request) {
+	a.updateMu.Lock()
+	defer a.updateMu.Unlock()
+
+	var next config.Config
+	if err := json.NewDecoder(r.Body).Decode(&next); err != nil {
+		http.Error(w, "invalid config: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	current := a.currentConfig()
+	if next.LLM.APIKey == "" {
+		next.LLM.APIKey = current.LLM.APIKey
+	}
+	if next.ASR.APIKey == "" {
+		next.ASR.APIKey = current.ASR.APIKey
+	}
+	if next.TTS.APIKey == "" {
+		next.TTS.APIKey = current.TTS.APIKey
+	}
+	if err := config.Normalize(&next); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := config.Save(a.configPath, &next); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	a.rebuild(&next)
+	writeConfigView(w, &next)
+}
+
+type providerView struct {
+	Provider  string `json:"provider"`
+	BaseURL   string `json:"base_url"`
+	Model     string `json:"model"`
+	APIKeySet bool   `json:"api_key_set"`
+}
+
+type ttsView struct {
+	Provider   string `json:"provider"`
+	BaseURL    string `json:"base_url"`
+	Model      string `json:"model"`
+	APIKeySet  bool   `json:"api_key_set"`
+	Voice      string `json:"voice"`
+	Format     string `json:"format"`
+	SampleRate int    `json:"sample_rate"`
+}
+
+type configView struct {
+	LLM       providerView         `json:"llm"`
+	ASR       providerView         `json:"asr"`
+	TTS       ttsView              `json:"tts"`
+	VAD       config.VADConfig     `json:"vad"`
+	Interview interview.Constraint `json:"interview"`
+}
+
+func buildConfigView(cfg *config.Config) configView {
+	return configView{
+		LLM: providerView{
+			Provider:  cfg.LLM.Provider,
+			BaseURL:   cfg.LLM.BaseURL,
+			Model:     cfg.LLM.Model,
+			APIKeySet: cfg.LLM.APIKey != "",
+		},
+		ASR: providerView{
+			Provider:  cfg.ASR.Provider,
+			BaseURL:   cfg.ASR.BaseURL,
+			Model:     cfg.ASR.Model,
+			APIKeySet: cfg.ASR.APIKey != "",
+		},
+		TTS: ttsView{
+			Provider:   cfg.TTS.Provider,
+			BaseURL:    cfg.TTS.BaseURL,
+			Model:      cfg.TTS.Model,
+			APIKeySet:  cfg.TTS.APIKey != "",
+			Voice:      cfg.TTS.Voice,
+			Format:     cfg.TTS.Format,
+			SampleRate: cfg.TTS.SampleRate,
+		},
+		VAD:       cfg.VAD,
+		Interview: cfg.Interview,
+	}
+}
+
+func writeConfigView(w http.ResponseWriter, cfg *config.Config) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(buildConfigView(cfg))
+}
+
 // configHandler returns the current configuration for display in the UI. The
 // API key itself is never sent to the client, only whether one is configured.
 func configHandler(cfg *config.Config) http.HandlerFunc {
-	type providerView struct {
-		Provider  string `json:"provider"`
-		BaseURL   string `json:"base_url"`
-		Model     string `json:"model"`
-		APIKeySet bool   `json:"api_key_set"`
-	}
-	type ttsView struct {
-		Provider   string `json:"provider"`
-		BaseURL    string `json:"base_url"`
-		Model      string `json:"model"`
-		APIKeySet  bool   `json:"api_key_set"`
-		Voice      string `json:"voice"`
-		Format     string `json:"format"`
-		SampleRate int    `json:"sample_rate"`
-	}
-	type view struct {
-		LLM       providerView         `json:"llm"`
-		ASR       providerView         `json:"asr"`
-		TTS       ttsView              `json:"tts"`
-		VAD       config.VADConfig     `json:"vad"`
-		Interview interview.Constraint `json:"interview"`
-	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(view{
-			LLM: providerView{
-				Provider:  cfg.LLM.Provider,
-				BaseURL:   cfg.LLM.BaseURL,
-				Model:     cfg.LLM.Model,
-				APIKeySet: cfg.LLM.APIKey != "",
-			},
-			ASR: providerView{
-				Provider:  cfg.ASR.Provider,
-				BaseURL:   cfg.ASR.BaseURL,
-				Model:     cfg.ASR.Model,
-				APIKeySet: cfg.ASR.APIKey != "",
-			},
-			TTS: ttsView{
-				Provider:   cfg.TTS.Provider,
-				BaseURL:    cfg.TTS.BaseURL,
-				Model:      cfg.TTS.Model,
-				APIKeySet:  cfg.TTS.APIKey != "",
-				Voice:      cfg.TTS.Voice,
-				Format:     cfg.TTS.Format,
-				SampleRate: cfg.TTS.SampleRate,
-			},
-			VAD:       cfg.VAD,
-			Interview: cfg.Interview,
-		})
+		writeConfigView(w, cfg)
 	}
 }
 

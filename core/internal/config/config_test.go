@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Tao31415/ainterview/core/internal/interview"
 )
 
 func TestLoadInterviewConstraint(t *testing.T) {
@@ -123,5 +125,67 @@ func TestAudioDefaults(t *testing.T) {
 	}
 	if cfg.TTS.Format != "pcm" || cfg.TTS.SampleRate != 24000 || cfg.VAD.SilenceMS != 600 || cfg.VAD.SampleRate != 16000 || cfg.VAD.Threshold != 500 {
 		t.Fatalf("unexpected audio defaults: tts=%+v vad=%+v", cfg.TTS, cfg.VAD)
+	}
+}
+
+func TestSaveRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfg := &Config{
+		LLM: LLMConfig{
+			Provider: "openai",
+			BaseURL:  "https://llm.example.com/v1",
+			Model:    "gpt-4o-mini",
+			APIKey:   "sk-llm",
+		},
+		ASR: ASRConfig{
+			Provider: "openai",
+			BaseURL:  "https://asr.example.com/v1",
+			Model:    "whisper-1",
+			APIKey:   "sk-asr",
+		},
+		TTS: TTSConfig{
+			Provider:   "openai",
+			BaseURL:    "https://tts.example.com/v1",
+			Model:      "tts-1",
+			APIKey:     "sk-tts",
+			Voice:      "alloy",
+			Format:     "pcm",
+			SampleRate: 24000,
+		},
+		VAD:       VADConfig{Threshold: 600, SilenceMS: 700, SampleRate: 16000},
+		Interview: interview.Constraint{Persona: "interviewer"},
+	}
+	if err := Save(path, cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat saved config: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("saved config permissions = %o, want 600", info.Mode().Perm())
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if loaded.LLM.Model != "gpt-4o-mini" || loaded.LLM.APIKey != "sk-llm" ||
+		loaded.ASR.Model != "whisper-1" || loaded.TTS.Voice != "alloy" ||
+		loaded.VAD.SilenceMS != 700 || loaded.Interview.Persona != "interviewer" {
+		t.Fatalf("unexpected round-trip config: %+v", loaded)
+	}
+}
+
+func TestNormalizeValidatesAudio(t *testing.T) {
+	bad := &Config{VAD: VADConfig{SampleRate: 44100}}
+	if err := Normalize(bad); err == nil {
+		t.Fatalf("expected error for unsupported vad sample rate")
+	}
+	ok := &Config{}
+	if err := Normalize(ok); err != nil {
+		t.Fatalf("Normalize defaults: %v", err)
+	}
+	if ok.TTS.Format != "pcm" || ok.TTS.SampleRate != 24000 || ok.VAD.SampleRate != 16000 {
+		t.Fatalf("unexpected normalized defaults: %+v", ok)
 	}
 }
