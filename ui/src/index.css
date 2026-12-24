@@ -138,3 +138,20 @@ textarea {
   border-radius: 0.375rem;
   background: #fff;
 }
+
+.rubric-edit-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 0.5rem;
+}
+
+.rubric-edit-row input {
+  margin: 0;
+}
+
+.config-actions {
+  margin-top: 1rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid #e5e7eb;
+}

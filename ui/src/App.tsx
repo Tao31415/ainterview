@@ -40,6 +40,87 @@ interface AppConfig {
   };
 }
 
+interface ProviderDraft {
+  provider: string;
+  base_url: string;
+  model: string;
+  api_key: string;
+}
+
+interface TTSDraft extends ProviderDraft {
+  voice: string;
+  format: string;
+  sample_rate: number;
+}
+
+interface VADDraft {
+  threshold: number;
+  silence_ms: number;
+  sample_rate: number;
+}
+
+interface RubricDraft {
+  id: string;
+  name: string;
+  weight: number;
+  criteria: string;
+}
+
+interface InterviewDraft {
+  persona: string;
+  rubric: RubricDraft[];
+  question_bank: string;
+}
+
+interface ConfigDraft {
+  llm: ProviderDraft;
+  asr: ProviderDraft;
+  tts: TTSDraft;
+  vad: VADDraft;
+  interview: InterviewDraft;
+}
+
+function toConfigDraft(config: AppConfig): ConfigDraft {
+  return {
+    llm: {
+      provider: config.llm.provider,
+      base_url: config.llm.base_url,
+      model: config.llm.model,
+      api_key: "",
+    },
+    asr: {
+      provider: config.asr.provider,
+      base_url: config.asr.base_url,
+      model: config.asr.model,
+      api_key: "",
+    },
+    tts: {
+      provider: config.tts.provider,
+      base_url: config.tts.base_url,
+      model: config.tts.model,
+      api_key: "",
+      voice: config.tts.voice,
+      format: config.tts.format,
+      sample_rate: config.tts.sample_rate,
+    },
+    vad: {
+      threshold: config.vad.threshold,
+      silence_ms: config.vad.silence_ms,
+      sample_rate: config.vad.sample_rate,
+    },
+    interview: {
+      persona: config.interview.persona,
+      rubric: config.interview.rubric.map((dimension) => ({
+        id: crypto.randomUUID(),
+        name: dimension.name,
+        weight: dimension.weight,
+        criteria: dimension.criteria,
+      })),
+      question_bank: config.interview.question_bank.join("\n"),
+    },
+  };
+}
+
 interface Turn {
   id: number;
   role: string;
@@ -536,127 +617,362 @@ function ConfigPanel({
   config?: AppConfig;
   error?: string;
 }) {
+  const [draft, setDraft] = useState<ConfigDraft | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (config) {
+      setDraft(toConfigDraft(config));
+    }
+  }, [config]);
+
   if (error) {
     return <p>配置加载失败：{error}</p>;
   }
-  if (!config) {
+  if (!config || !draft) {
     return <p>配置加载中…</p>;
   }
+
+  function updateProvider(
+    section: "llm" | "asr",
+    patch: Partial<ProviderDraft>,
+  ) {
+    setDraft((prev) => {
+      if (!prev) {
+        return prev;
+      }
+      if (section === "llm") {
+        return { ...prev, llm: { ...prev.llm, ...patch } };
+      }
+      return { ...prev, asr: { ...prev.asr, ...patch } };
+    });
+  }
+
+  function updateTTS(patch: Partial<TTSDraft>) {
+    setDraft((prev) =>
+      prev ? { ...prev, tts: { ...prev.tts, ...patch } } : prev,
+    );
+  }
+
+  function updateVAD(patch: Partial<VADDraft>) {
+    setDraft((prev) =>
+      prev ? { ...prev, vad: { ...prev.vad, ...patch } } : prev,
+    );
+  }
+
+  function updateInterview(patch: Partial<InterviewDraft>) {
+    setDraft((prev) =>
+      prev ? { ...prev, interview: { ...prev.interview, ...patch } } : prev,
+    );
+  }
+
+  function updateRubric(id: string, patch: Partial<RubricDraft>) {
+    setDraft((prev) =>
+      prev
+        ? {
+            ...prev,
+            interview: {
+              ...prev.interview,
+              rubric: prev.interview.rubric.map((dimension) =>
+                dimension.id === id ? { ...dimension, ...patch } : dimension,
+              ),
+            },
+          }
+        : prev,
+    );
+  }
+
+  function addRubric() {
+    setDraft((prev) =>
+      prev
+        ? {
+            ...prev,
+            interview: {
+              ...prev.interview,
+              rubric: [
+                ...prev.interview.rubric,
+                {
+                  id: crypto.randomUUID(),
+                  name: "",
+                  weight: 0.1,
+                  criteria: "",
+                },
+              ],
+            },
+          }
+        : prev,
+    );
+  }
+
+  function removeRubric(id: string) {
+    setDraft((prev) =>
+      prev
+        ? {
+            ...prev,
+            interview: {
+              ...prev.interview,
+              rubric: prev.interview.rubric.filter(
+                (dimension) => dimension.id !== id,
+              ),
+            },
+          }
+        : prev,
+    );
+  }
+
+  async function saveConfig() {
+    if (!draft) {
+      return;
+    }
+    setSaving(true);
+    setSaveError(null);
+    const payload = {
+      llm: draft.llm,
+      asr: draft.asr,
+      tts: draft.tts,
+      vad: draft.vad,
+      interview: {
+        persona: draft.interview.persona,
+        rubric: draft.interview.rubric.map(({ name, weight, criteria }) => ({
+          name,
+          weight,
+          criteria,
+        })),
+        question_bank: draft.interview.question_bank
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean),
+      },
+    };
+    try {
+      const res = await fetch("/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        throw new Error(
+          (await res.text()).trim() || `保存失败 (${res.status})`,
+        );
+      }
+      window.location.reload();
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err));
+      setSaving(false);
+    }
+  }
+
+  const keyPlaceholder = (configured: boolean) =>
+    configured ? "已配置，留空保持不变" : "未配置";
+
   return (
     <div className="config" data-testid="config">
       <h3>LLM</h3>
       <label>
         Provider
-        <input defaultValue={config.llm.provider} readOnly />
+        <input
+          value={draft.llm.provider}
+          onChange={(e) => updateProvider("llm", { provider: e.target.value })}
+        />
       </label>
       <label>
         Base URL
-        <input defaultValue={config.llm.base_url} readOnly />
+        <input
+          value={draft.llm.base_url}
+          onChange={(e) => updateProvider("llm", { base_url: e.target.value })}
+        />
       </label>
       <label>
         Model
-        <input defaultValue={config.llm.model} readOnly />
+        <input
+          value={draft.llm.model}
+          onChange={(e) => updateProvider("llm", { model: e.target.value })}
+        />
       </label>
       <label>
         API Key
         <input
-          defaultValue={config.llm.api_key_set ? "已配置" : "未配置"}
-          readOnly
+          type="password"
+          value={draft.llm.api_key}
+          placeholder={keyPlaceholder(config.llm.api_key_set)}
+          onChange={(e) => updateProvider("llm", { api_key: e.target.value })}
         />
       </label>
 
       <h3>ASR</h3>
       <label>
         Provider
-        <input defaultValue={config.asr.provider} readOnly />
+        <input
+          value={draft.asr.provider}
+          onChange={(e) => updateProvider("asr", { provider: e.target.value })}
+        />
       </label>
       <label>
         Base URL
-        <input defaultValue={config.asr.base_url} readOnly />
+        <input
+          value={draft.asr.base_url}
+          onChange={(e) => updateProvider("asr", { base_url: e.target.value })}
+        />
       </label>
       <label>
         Model
-        <input defaultValue={config.asr.model} readOnly />
+        <input
+          value={draft.asr.model}
+          onChange={(e) => updateProvider("asr", { model: e.target.value })}
+        />
       </label>
       <label>
         API Key
         <input
-          defaultValue={config.asr.api_key_set ? "已配置" : "未配置"}
-          readOnly
+          type="password"
+          value={draft.asr.api_key}
+          placeholder={keyPlaceholder(config.asr.api_key_set)}
+          onChange={(e) => updateProvider("asr", { api_key: e.target.value })}
         />
       </label>
 
       <h3>TTS</h3>
       <label>
         Provider
-        <input defaultValue={config.tts.provider} readOnly />
+        <input
+          value={draft.tts.provider}
+          onChange={(e) => updateTTS({ provider: e.target.value })}
+        />
       </label>
       <label>
         Base URL
-        <input defaultValue={config.tts.base_url} readOnly />
+        <input
+          value={draft.tts.base_url}
+          onChange={(e) => updateTTS({ base_url: e.target.value })}
+        />
       </label>
       <label>
         Model
-        <input defaultValue={config.tts.model} readOnly />
+        <input
+          value={draft.tts.model}
+          onChange={(e) => updateTTS({ model: e.target.value })}
+        />
       </label>
       <label>
         Voice
-        <input defaultValue={config.tts.voice} readOnly />
+        <input
+          value={draft.tts.voice}
+          onChange={(e) => updateTTS({ voice: e.target.value })}
+        />
       </label>
       <label>
         Format
-        <input defaultValue={config.tts.format} readOnly />
+        <input
+          value={draft.tts.format}
+          onChange={(e) => updateTTS({ format: e.target.value })}
+        />
       </label>
       <label>
         Sample Rate
-        <input defaultValue={String(config.tts.sample_rate)} readOnly />
+        <input
+          type="number"
+          value={draft.tts.sample_rate}
+          onChange={(e) => updateTTS({ sample_rate: Number(e.target.value) })}
+        />
       </label>
       <label>
         API Key
         <input
-          defaultValue={config.tts.api_key_set ? "已配置" : "未配置"}
-          readOnly
+          type="password"
+          value={draft.tts.api_key}
+          placeholder={keyPlaceholder(config.tts.api_key_set)}
+          onChange={(e) => updateTTS({ api_key: e.target.value })}
         />
       </label>
 
       <h3>VAD</h3>
       <label>
         Threshold
-        <input defaultValue={String(config.vad.threshold)} readOnly />
+        <input
+          type="number"
+          step="any"
+          value={draft.vad.threshold}
+          onChange={(e) => updateVAD({ threshold: Number(e.target.value) })}
+        />
       </label>
       <label>
         Silence (ms)
-        <input defaultValue={String(config.vad.silence_ms)} readOnly />
+        <input
+          type="number"
+          value={draft.vad.silence_ms}
+          onChange={(e) => updateVAD({ silence_ms: Number(e.target.value) })}
+        />
       </label>
       <label>
         Sample Rate
-        <input defaultValue={String(config.vad.sample_rate)} readOnly />
+        <input
+          type="number"
+          value={draft.vad.sample_rate}
+          onChange={(e) => updateVAD({ sample_rate: Number(e.target.value) })}
+        />
       </label>
-
-      <p className="note">
-        配置由 Core 启动时从 YAML / 环境变量加载，修改后需重启 Core 生效。
-      </p>
 
       <h3>面试约束</h3>
       <label>
         Persona
-        <textarea defaultValue={config.interview.persona} readOnly rows={2} />
+        <textarea
+          value={draft.interview.persona}
+          rows={2}
+          onChange={(e) => updateInterview({ persona: e.target.value })}
+        />
       </label>
       <h4>评分维度（rubric）</h4>
-      {config.interview.rubric.map((d) => (
-        <div key={d.name} className="rubric-row">
-          <span>
-            {d.name}（权重 {d.weight}）
-          </span>
-          <span>{d.criteria}</span>
+      {draft.interview.rubric.map((dimension) => (
+        <div key={dimension.id} className="rubric-edit-row">
+          <input
+            value={dimension.name}
+            placeholder="维度名"
+            onChange={(e) =>
+              updateRubric(dimension.id, { name: e.target.value })
+            }
+          />
+          <input
+            type="number"
+            step="0.1"
+            value={dimension.weight}
+            placeholder="权重"
+            onChange={(e) =>
+              updateRubric(dimension.id, { weight: Number(e.target.value) })
+            }
+          />
+          <input
+            value={dimension.criteria}
+            placeholder="评分标准"
+            onChange={(e) =>
+              updateRubric(dimension.id, { criteria: e.target.value })
+            }
+          />
+          <button type="button" onClick={() => removeRubric(dimension.id)}>
+            删除
+          </button>
         </div>
       ))}
+      <button type="button" onClick={addRubric}>
+        添加维度
+      </button>
       <h4>题目库</h4>
-      <ul>
-        {config.interview.question_bank.map((q) => (
-          <li key={q}>{q}</li>
-        ))}
-      </ul>
+      <textarea
+        value={draft.interview.question_bank}
+        rows={4}
+        placeholder="每行一道题"
+        onChange={(e) => updateInterview({ question_bank: e.target.value })}
+      />
+      <div className="config-actions">
+        <button type="button" onClick={saveConfig} disabled={saving}>
+          {saving ? "保存中…" : "保存配置"}
+        </button>
+        {saveError ? <p className="error">保存失败：{saveError}</p> : null}
+        <p className="note">
+          保存后写入 config.yaml 并热重建 Core
+          运行时，页面会自动刷新应用新配置（Core 无需重启）。
+        </p>
+      </div>
     </div>
   );
 }
