@@ -38,9 +38,9 @@ Core 启动时读取 `config.yaml`（可用 `CORE_CONFIG` 指定路径），示�
 
 UI 的配置面板可编辑以上全部模型段与面试约束：API Key 留空保持不变；保存后写入 `config.yaml` 并热重建 Core 运行时，页面自动刷新应用新配置（Core 无需重启）。
 
-语音链路：浏览器以 WebCodecs 将麦克风编码为 Opus（48kHz 单声道、20ms 帧、24kbps）上行，Core 解码为 16kHz PCM 后经 VAD 判停 → ASR 整句转录（PCM 封装为 WAV）→ LLM 流式回复 → TTS 流式读取 PCM 分块、按 `tts.sample_rate` 增量重采样并编码 Opus 逐包下行播放；`chat.send` 文本输入复用同一 LLM + TTS 响应链路。
+语音链路：默认由浏览器以 WebCodecs 将麦克风编码为 Opus（48kHz 单声道、20ms 帧、24kbps）上行，Core 解码为 16kHz PCM 后经 VAD 判停 → ASR 整句转录（PCM 封装为 WAV）→ LLM 流式回复 → TTS 流式读取 PCM 分块、按 `tts.sample_rate` 增量重采样并编码 Opus 逐包下行播放；`chat.send` 文本输入复用同一 LLM + TTS 响应链路。
 
-UI 需要支持 WebCodecs `AudioEncoder`/`AudioDecoder` 的浏览器（Chrome/Edge/Firefox 130+、Safari 26+）；不支持时界面会提示。
+缺少 WebCodecs 的浏览器（如 Safari 14.1–18）自动切换到 48kHz PCM 回退通道（`/ws?audio=pcm`），无需 WASM/CGO；界面「音频管线」显示当前编码。可用页面参数 `?audio=pcm` 或 `?audio=opus` 强制选择，便于测试。
 
 断线恢复：UI 的 WebSocket 断开后自动重连（退避至 10s）；Core 在每个新连接 `hello` 后下发 `session.snapshot`，UI 据此恢复当前或最近会话的转录、会话状态并刷新评分。Core 进程重启时会从 SQLite 自动续接最近一场未结束会话（恢复转录上下文并继续追加音频）。
 

@@ -62,6 +62,22 @@ func testSpeechSamples() []int16 {
 	return out
 }
 
+func pcmBytes(samples []int16) []byte {
+	pcm := make([]byte, len(samples)*2)
+	for i, s := range samples {
+		binary.LittleEndian.PutUint16(pcm[i*2:], uint16(s))
+	}
+	return pcm
+}
+
+func pcmTone(samples, rate int) []byte {
+	out := make([]int16, samples)
+	for i := range out {
+		out[i] = int16(12000 * math.Sin(2*math.Pi*440*float64(i)/float64(rate)))
+	}
+	return pcmBytes(out)
+}
+
 func encodeOpusFrame(t *testing.T, samples []int16) []byte {
 	t.Helper()
 	pcm := make([]byte, len(samples)*2)
@@ -401,6 +417,94 @@ func TestTransportVoiceTurn(t *testing.T) {
 	pcm := decodeOpusPacket(t, data, audio.OpusSampleRate)
 	if len(pcm) != audio.OpusFrameSamples*2 {
 		t.Fatalf("expected one 20ms decoded Opus frame (%d bytes), got %d", audio.OpusFrameSamples*2, len(pcm))
+	}
+}
+
+func TestTransportPCMVoiceTurn(t *testing.T) {
+	store := newTestStore(t)
+	ttsAudio := []byte{0xAA, 0xBB}
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello pcm"}, fakeTTS{ttsAudio}, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	t.Cleanup(srv.Close)
+
+	url := "ws" + srv.URL[len("http"):] + "/ws?audio=pcm"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatalf("dial websocket: %v", err)
+	}
+	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
+	_ = readEnvelope(t, conn) // hello
+
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+	if env := readEnvelope(t, conn); env.Type != FrameSessionStatus {
+		t.Fatalf("expected session.status, got %s", env.Type)
+	}
+
+	speech := pcmBytes(testSpeechSamples())
+	silent := pcmBytes(make([]int16, audio.OpusFrameSamples))
+	if err := conn.Write(ctx, websocket.MessageBinary, speech); err != nil {
+		t.Fatalf("write speech PCM: %v", err)
+	}
+	if barge := readEnvelope(t, conn); barge.Type != FrameBargeIn {
+		t.Fatalf("expected barge-in on speech onset, got %s", barge.Type)
+	}
+	for i := 0; i < 4; i++ {
+		if err := conn.Write(ctx, websocket.MessageBinary, silent); err != nil {
+			t.Fatalf("write silence PCM: %v", err)
+		}
+	}
+
+	asr := readEnvelope(t, conn)
+	if asr.Type != FrameAsrResult {
+		t.Fatalf("expected asr.result, got %s", asr.Type)
+	}
+	if payload, ok := asr.Data.(map[string]any); !ok || payload["text"] != "hello pcm" {
+		t.Fatalf("unexpected asr payload: %v", asr.Data)
+	}
+	var deltas []string
+	for {
+		env := readEnvelope(t, conn)
+		if env.Type == FrameLLMEnd {
+			break
+		}
+		if env.Type == FrameLLMDelta {
+			deltas = append(deltas, env.Data.(map[string]any)["text"].(string))
+		}
+	}
+	if got := strings.Join(deltas, ""); got != "Hello, world" {
+		t.Fatalf("expected 'Hello, world', got %q", got)
+	}
+
+	_, downlink, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read PCM downlink: %v", err)
+	}
+	wantDownlink := audio.ResampleLinear(ttsAudio, 24000, audio.OpusSampleRate)
+	if !bytes.Equal(downlink, wantDownlink) {
+		t.Fatalf("PCM downlink = %v, want %v", downlink, wantDownlink)
+	}
+
+	resampler := audio.NewStreamResampler(audio.OpusSampleRate, testVADConfig().SampleRate)
+	wantUplink := append([]byte(nil), resampler.Feed(speech)...)
+	for i := 0; i < 4; i++ {
+		wantUplink = append(wantUplink, resampler.Feed(silent)...)
+	}
+	id := store.SessionID()
+	if id == "" {
+		t.Fatal("expected active session ID")
+	}
+	var stored []byte
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		stored, err = os.ReadFile(store.AudioPath(id))
+		if err == nil && bytes.Equal(stored, wantUplink) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !bytes.Equal(stored, wantUplink) {
+		t.Fatalf("stored PCM = %d bytes, want %d bytes", len(stored), len(wantUplink))
 	}
 }
 
@@ -892,11 +996,7 @@ func (g *gatedStreamingTTS) Synthesize(_ context.Context, _ string) ([]byte, err
 
 func (g *gatedStreamingTTS) StreamSynthesize(ctx context.Context, _ string, onChunk func([]byte) error) error {
 	const samples = 960 // 40ms at 24kHz; enough for the first 20ms Opus frame after resampler latency
-	pcm := make([]byte, samples*2)
-	for i := 0; i < samples; i++ {
-		v := int16(12000 * math.Sin(2*math.Pi*440*float64(i)/24000))
-		binary.LittleEndian.PutUint16(pcm[i*2:], uint16(v))
-	}
+	pcm := pcmTone(samples, 24000)
 	if err := onChunk(pcm); err != nil {
 		return err
 	}
@@ -945,6 +1045,46 @@ func TestTransportStreamsTTSBeforeCompletion(t *testing.T) {
 	case <-tts.started:
 	default:
 		t.Fatalf("expected TTS stream to be in progress when packet arrived")
+	}
+	close(tts.proceed)
+}
+
+func TestTransportStreamsPCMTTSBeforeCompletion(t *testing.T) {
+	tts := &gatedStreamingTTS{started: make(chan struct{}), proceed: make(chan struct{})}
+	store := newTestStore(t)
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, tts, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	t.Cleanup(srv.Close)
+
+	url := "ws" + srv.URL[len("http"):] + "/ws?audio=pcm"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatalf("dial websocket: %v", err)
+	}
+	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
+	_ = readEnvelope(t, conn) // hello
+
+	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "hi"}})
+	for {
+		if env := readEnvelope(t, conn); env.Type == FrameLLMEnd {
+			break
+		}
+	}
+
+	// The first resampled PCM bytes must arrive while TTS is still blocked.
+	_, data, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read streamed PCM: %v", err)
+	}
+	want := audio.NewStreamResampler(24000, audio.OpusSampleRate).Feed(pcmTone(960, 24000))
+	if !bytes.Equal(data, want) {
+		t.Fatalf("streamed PCM = %d bytes, want %d bytes", len(data), len(want))
+	}
+	select {
+	case <-tts.started:
+	default:
+		t.Fatalf("expected TTS stream to be in progress when PCM arrived")
 	}
 	close(tts.proceed)
 }

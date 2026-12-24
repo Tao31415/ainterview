@@ -56,7 +56,10 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		log.Printf("transport: send snapshot: %v", err)
 		return
 	}
-	v, err := newVoicePipeline(conn, s.asr, s.tts, s.llm, s.sess, s.store, s.constraint, s.vadConfig, s.ttsSampleRate)
+	// Browsers without WebCodecs select the 48kHz mono S16LE PCM fallback via
+	// /ws?audio=pcm; the default remains Opus packets.
+	pcmMode := r.URL.Query().Get("audio") == "pcm"
+	v, err := newVoicePipeline(conn, s.asr, s.tts, s.llm, s.sess, s.store, s.constraint, s.vadConfig, s.ttsSampleRate, pcmMode)
 	if err != nil {
 		log.Printf("transport: init voice pipeline: %v", err)
 		return
