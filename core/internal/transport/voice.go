@@ -36,6 +36,8 @@ type voicePipeline struct {
 	sess          *session.Session
 	store         *storage.Store
 	constraint    interview.Constraint
+	pcmMode       bool
+	pcmUplink     *audio.StreamResampler
 	respCancel    context.CancelFunc
 	respDone      chan struct{}
 }
@@ -50,6 +52,7 @@ func newVoicePipeline(
 	constraint interview.Constraint,
 	vadCfg config.VADConfig,
 	ttsSampleRate int,
+	pcmMode bool,
 ) (*voicePipeline, error) {
 	encoder, err := audio.NewOpusEncoder()
 	if err != nil {
@@ -62,7 +65,7 @@ func newVoicePipeline(
 	if ttsSampleRate <= 0 {
 		ttsSampleRate = 24000
 	}
-	return &voicePipeline{
+	v := &voicePipeline{
 		conn:          conn,
 		segmenter:     audio.NewSegmenter(vadCfg),
 		encoder:       encoder,
@@ -75,16 +78,30 @@ func newVoicePipeline(
 		sess:          sess,
 		store:         store,
 		constraint:    constraint,
-	}, nil
+		pcmMode:       pcmMode,
+	}
+	if pcmMode {
+		v.pcmUplink = audio.NewStreamResampler(audio.OpusSampleRate, vadCfg.SampleRate)
+	}
+	return v, nil
 }
 
-// feed decodes one uplink Opus packet, appends the decoded PCM to storage,
-// feeds the segmenter, emits barge-in on speech onset, and starts a response
-// when an utterance completes.
-func (v *voicePipeline) feed(ctx context.Context, packet []byte) {
-	pcm, err := v.decoder.Decode(packet)
-	if err != nil {
-		v.writeEnv(ctx, Envelope{Type: FrameError, Data: ErrorPayload{Message: err.Error()}})
+// feed decodes one uplink Opus packet (or accepts one 48kHz PCM fallback
+// chunk), appends the decoded PCM to storage, feeds the segmenter, emits
+// barge-in on speech onset, and starts a response when an utterance completes.
+func (v *voicePipeline) feed(ctx context.Context, frame []byte) {
+	var pcm []byte
+	if v.pcmMode {
+		pcm = v.pcmUplink.Feed(frame)
+	} else {
+		var err error
+		pcm, err = v.decoder.Decode(frame)
+		if err != nil {
+			v.writeEnv(ctx, Envelope{Type: FrameError, Data: ErrorPayload{Message: err.Error()}})
+			return
+		}
+	}
+	if len(pcm) == 0 {
 		return
 	}
 	if err := v.store.AppendAudio(pcm); err != nil {
@@ -183,6 +200,12 @@ func (v *voicePipeline) respond(ctx context.Context, userText string) {
 		return
 	}
 	pcm48k := audio.ResampleLinear(audioData, v.ttsSampleRate, audio.OpusSampleRate)
+	if v.pcmMode {
+		if err := v.writeBinary(ctx, pcm48k); err != nil {
+			return
+		}
+		return
+	}
 	packets, err := v.encoder.Encode(pcm48k)
 	if err != nil {
 		v.fail(ctx, err)
@@ -217,17 +240,33 @@ func (v *voicePipeline) streamTTS(ctx context.Context, streamer model.StreamingT
 		}
 		return nil
 	}
+	writePCM := func(pcm []byte) error {
+		if len(pcm) == 0 {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return v.writeBinary(ctx, pcm)
+	}
 	if err := streamer.StreamSynthesize(ctx, text, func(chunk []byte) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		packets, err := encoder.Feed(resampler.Feed(chunk))
+		pcm := resampler.Feed(chunk)
+		if v.pcmMode {
+			return writePCM(pcm)
+		}
+		packets, err := encoder.Feed(pcm)
 		if err != nil {
 			return err
 		}
 		return writePackets(packets)
 	}); err != nil {
 		return err
+	}
+	if v.pcmMode {
+		return writePCM(resampler.Flush())
 	}
 	packets, err := encoder.Feed(resampler.Flush())
 	if err != nil {
