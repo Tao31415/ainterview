@@ -52,7 +52,11 @@ func main() {
 		}
 	}
 	app := &coreApp{sess: sess, store: store, configPath: configPath}
-	app.rebuild(cfg)
+	providers, err := model.NewProviders(cfg)
+	if err != nil {
+		log.Fatalf("core: %v", err)
+	}
+	app.rebuildWith(cfg, providers)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", healthHandler)
@@ -109,12 +113,18 @@ func (a *coreApp) currentConfig() *config.Config {
 	return a.cfg
 }
 
-func (a *coreApp) rebuild(cfg *config.Config) {
-	llm := model.NewLLMClient(cfg.LLM)
-	asr := model.NewASRClient(cfg.ASR)
-	tts := model.NewTTSClient(cfg.TTS)
-	scorer := analysis.NewScorer(llm, cfg.Interview.Rubric)
-	server := transport.NewServer(llm, asr, tts, a.sess, a.store, cfg.Interview, scorer, cfg.VAD, cfg.TTS.SampleRate)
+func (a *coreApp) rebuild(cfg *config.Config) error {
+	providers, err := model.NewProviders(cfg)
+	if err != nil {
+		return err
+	}
+	a.rebuildWith(cfg, providers)
+	return nil
+}
+
+func (a *coreApp) rebuildWith(cfg *config.Config, providers *model.Providers) {
+	scorer := analysis.NewScorer(providers.LLM, cfg.Interview.Rubric)
+	server := transport.NewServer(providers.LLM, providers.ASR, providers.TTS, a.sess, a.store, cfg.Interview, scorer, cfg.VAD, cfg.TTS.SampleRate)
 	a.mu.Lock()
 	a.cfg = cfg
 	a.ws = server
@@ -163,11 +173,16 @@ func (a *coreApp) updateConfig(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	providers, err := model.NewProviders(&next)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if err := config.Save(a.configPath, &next); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	a.rebuild(&next)
+	a.rebuildWith(&next, providers)
 	writeConfigView(w, &next)
 }
 
