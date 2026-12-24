@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"gopkg.in/yaml.v3"
 
@@ -125,6 +126,61 @@ func fillDefaults(cfg *Config) {
 	if cfg.VAD.SampleRate <= 0 {
 		cfg.VAD.SampleRate = defaultSampleRate
 	}
+}
+
+// Normalize fills defaults and validates the configuration sections that can
+// be updated at runtime.
+func Normalize(cfg *Config) error {
+	fillDefaults(cfg)
+	switch cfg.VAD.SampleRate {
+	case 8000, 12000, 16000, 24000, 48000:
+	default:
+		return fmt.Errorf("unsupported vad.sample_rate: %d", cfg.VAD.SampleRate)
+	}
+	if cfg.TTS.Format != "pcm" {
+		return fmt.Errorf("unsupported tts.format: %q (pcm required)", cfg.TTS.Format)
+	}
+	if cfg.TTS.SampleRate <= 0 {
+		return fmt.Errorf("tts.sample_rate must be positive")
+	}
+	return nil
+}
+
+// Save writes the configuration to path as YAML.
+func Save(path string, cfg *Config) error {
+	data, err := yaml.Marshal(cfg)
+	if err != nil {
+		return fmt.Errorf("marshal config: %w", err)
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create config dir: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".config-*.yaml")
+	if err != nil {
+		return fmt.Errorf("create temp config: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod temp config: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write temp config: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp config: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp config: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("replace config: %w", err)
+	}
+	return nil
 }
 
 // Default returns a configuration built from environment variable overrides

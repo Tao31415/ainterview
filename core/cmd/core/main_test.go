@@ -9,6 +9,7 @@ import (
 
 	"github.com/Tao31415/ainterview/core/internal/config"
 	"github.com/Tao31415/ainterview/core/internal/interview"
+	"github.com/Tao31415/ainterview/core/internal/session"
 	"github.com/Tao31415/ainterview/core/internal/storage"
 )
 
@@ -268,5 +269,80 @@ func TestSessionsHandlersListAndDetail(t *testing.T) {
 	sessionDetailHandler(store)(rec, httptest.NewRequest(http.MethodGet, "/sessions/missing", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for missing session, got %d", rec.Code)
+	}
+}
+
+func TestConfigUpdateMergesSecretsAndPersists(t *testing.T) {
+	dir := t.TempDir()
+	store, err := storage.NewStore(dir+"/test.db", dir+"/audio")
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+	cfgPath := dir + "/config.yaml"
+	app := &coreApp{
+		sess:       session.NewSession(0),
+		store:      store,
+		configPath: cfgPath,
+	}
+	app.rebuild(&config.Config{
+		LLM: config.LLMConfig{Provider: "openai", BaseURL: "https://old-llm/v1", Model: "old", APIKey: "sk-old-llm"},
+		ASR: config.ASRConfig{Provider: "openai", BaseURL: "https://old-asr/v1", Model: "whisper-1", APIKey: "sk-old-asr"},
+		TTS: config.TTSConfig{Provider: "openai", BaseURL: "https://old-tts/v1", Model: "tts-1", APIKey: "sk-old-tts", Voice: "alloy", Format: "pcm", SampleRate: 24000},
+		VAD: config.VADConfig{Threshold: 500, SilenceMS: 600, SampleRate: 16000},
+	})
+
+	update := map[string]any{
+		"llm": map[string]any{"provider": "openai", "base_url": "https://new-llm/v1", "model": "new-model", "api_key": ""},
+		"asr": map[string]any{"provider": "openai", "base_url": "https://new-asr/v1", "model": "whisper-1", "api_key": "sk-new-asr"},
+		"tts": map[string]any{"provider": "openai", "base_url": "https://new-tts/v1", "model": "tts-1", "voice": "nova", "format": "pcm", "sample_rate": 24000, "api_key": ""},
+		"vad": map[string]any{"threshold": 650, "silence_ms": 750, "sample_rate": 24000},
+		"interview": map[string]any{
+			"persona":       "new persona",
+			"rubric":        []any{map[string]any{"name": "depth", "weight": 1.0, "criteria": "depth"}},
+			"question_bank": []string{"q1"},
+		},
+	}
+	body, err := json.Marshal(update)
+	if err != nil {
+		t.Fatalf("marshal update: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	app.handleConfig(rec, httptest.NewRequest(http.MethodPut, "/config", strings.NewReader(string(body))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /config status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "sk-") {
+		t.Fatalf("PUT response leaked secret: %s", rec.Body.String())
+	}
+
+	current := app.currentConfig()
+	if current.LLM.Model != "new-model" || current.LLM.APIKey != "sk-old-llm" {
+		t.Fatalf("expected new model with preserved key, got %+v", current.LLM)
+	}
+	if current.ASR.APIKey != "sk-new-asr" || current.TTS.APIKey != "sk-old-tts" {
+		t.Fatalf("unexpected merged secrets: asr=%+v tts=%+v", current.ASR, current.TTS)
+	}
+	if current.VAD.Threshold != 650 || current.VAD.SilenceMS != 750 || current.VAD.SampleRate != 24000 {
+		t.Fatalf("unexpected updated vad: %+v", current.VAD)
+	}
+
+	loaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load persisted config: %v", err)
+	}
+	if loaded.LLM.Model != "new-model" || loaded.LLM.APIKey != "sk-old-llm" ||
+		loaded.ASR.APIKey != "sk-new-asr" || loaded.TTS.APIKey != "sk-old-tts" ||
+		loaded.VAD.SampleRate != 24000 || loaded.Interview.Persona != "new persona" {
+		t.Fatalf("unexpected persisted config: %+v", loaded)
+	}
+
+	rec = httptest.NewRecorder()
+	app.handleConfig(rec, httptest.NewRequest(http.MethodPut, "/config", strings.NewReader(`{"vad":{"sample_rate":44100}}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid vad sample rate, got %d", rec.Code)
+	}
+	if app.currentConfig().VAD.SampleRate != 24000 {
+		t.Fatalf("invalid update should not change runtime config")
 	}
 }
