@@ -19,7 +19,7 @@ type Config struct {
 	VAD       VADConfig            `yaml:"vad" json:"vad"`
 }
 
-// LLMConfig configures the OpenAI-compatible LLM provider.
+// LLMConfig configures the LLM provider and its native or compatible adapter.
 type LLMConfig struct {
 	Provider string `yaml:"provider" json:"provider"`
 	BaseURL  string `yaml:"base_url" json:"base_url"`
@@ -27,7 +27,7 @@ type LLMConfig struct {
 	APIKey   string `yaml:"api_key" json:"api_key"`
 }
 
-// ASRConfig configures the OpenAI-compatible ASR (speech-to-text) provider.
+// ASRConfig configures the ASR (speech-to-text) provider adapter.
 type ASRConfig struct {
 	Provider string `yaml:"provider" json:"provider"`
 	BaseURL  string `yaml:"base_url" json:"base_url"`
@@ -35,7 +35,7 @@ type ASRConfig struct {
 	APIKey   string `yaml:"api_key" json:"api_key"`
 }
 
-// TTSConfig configures the OpenAI-compatible TTS (text-to-speech) provider.
+// TTSConfig configures the TTS (text-to-speech) provider adapter.
 type TTSConfig struct {
 	Provider   string `yaml:"provider" json:"provider"`
 	BaseURL    string `yaml:"base_url" json:"base_url"`

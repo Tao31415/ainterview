@@ -346,3 +346,80 @@ func TestConfigUpdateMergesSecretsAndPersists(t *testing.T) {
 		t.Fatalf("invalid update should not change runtime config")
 	}
 }
+
+func TestConfigUpdateSwitchesProviders(t *testing.T) {
+	dir := t.TempDir()
+	store, err := storage.NewStore(dir+"/test.db", dir+"/audio")
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+	cfgPath := dir + "/config.yaml"
+	app := &coreApp{
+		sess:       session.NewSession(0),
+		store:      store,
+		configPath: cfgPath,
+	}
+	initial := &config.Config{
+		LLM: config.LLMConfig{Provider: "openai", BaseURL: "https://llm.example/v1", Model: "gpt-4o-mini", APIKey: "sk-llm"},
+		ASR: config.ASRConfig{Provider: "openai", BaseURL: "https://asr.example/v1", Model: "whisper-1", APIKey: "sk-asr"},
+		TTS: config.TTSConfig{Provider: "openai", BaseURL: "https://tts.example/v1", Model: "tts-1", APIKey: "sk-tts", Voice: "alloy", Format: "pcm", SampleRate: 24000},
+		VAD: config.VADConfig{Threshold: 500, SilenceMS: 600, SampleRate: 16000},
+	}
+	if err := app.rebuild(initial); err != nil {
+		t.Fatalf("rebuild: %v", err)
+	}
+
+	native := *initial
+	native.LLM.Provider = "anthropic"
+	native.LLM.BaseURL = "https://anthropic.example"
+	native.LLM.Model = "claude-test"
+	native.ASR.Provider = "deepgram"
+	native.ASR.BaseURL = "https://deepgram.example"
+	native.ASR.Model = "nova-3"
+	native.TTS.Provider = "elevenlabs"
+	native.TTS.BaseURL = "https://elevenlabs.example"
+	native.TTS.Voice = "voice123"
+	body, err := json.Marshal(&native)
+	if err != nil {
+		t.Fatalf("marshal native config: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	app.handleConfig(rec, httptest.NewRequest(http.MethodPut, "/config", strings.NewReader(string(body))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT native providers status = %d: %s", rec.Code, rec.Body.String())
+	}
+	current := app.currentConfig()
+	if current.LLM.Provider != "anthropic" || current.ASR.Provider != "deepgram" || current.TTS.Provider != "elevenlabs" {
+		t.Fatalf("runtime providers not switched: llm=%q asr=%q tts=%q", current.LLM.Provider, current.ASR.Provider, current.TTS.Provider)
+	}
+	loaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load persisted config: %v", err)
+	}
+	if loaded.LLM.Provider != "anthropic" || loaded.ASR.Provider != "deepgram" || loaded.TTS.Provider != "elevenlabs" {
+		t.Fatalf("persisted providers not switched: %+v", loaded)
+	}
+
+	bad := native
+	bad.LLM.Provider = "bogus"
+	body, err = json.Marshal(&bad)
+	if err != nil {
+		t.Fatalf("marshal bad config: %v", err)
+	}
+	rec = httptest.NewRecorder()
+	app.handleConfig(rec, httptest.NewRequest(http.MethodPut, "/config", strings.NewReader(string(body))))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `unsupported llm provider "bogus"`) {
+		t.Fatalf("invalid provider: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if app.currentConfig().LLM.Provider != "anthropic" {
+		t.Fatalf("invalid provider should not change runtime config")
+	}
+	loaded, err = config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("reload persisted config: %v", err)
+	}
+	if loaded.LLM.Provider != "anthropic" {
+		t.Fatalf("invalid provider should not overwrite config file")
+	}
+}
