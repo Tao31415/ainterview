@@ -7,7 +7,7 @@
 - **Core 进程**（`core/`，Golang）：常驻服务端，承载音频管线、模型路由、会话状态与数据持久化。
 - **UI 进程**（`ui/`，React + Vite + TanStack + Biome）：浏览器 Web 应用，负责与用户交互，通过 WebSocket 双工通道与 Core 通信。
 
-设计决策与领域术语见 `docs/adr/` 与 `GLOSSARY.md`。实现规格见 GitHub issue #1。
+设计决策与领域术语见 `docs/adr/` 与 `GLOSSARY.md`。Provider 适配层设计见 ADR 0024；实现规格见 GitHub issue #1。
 
 ## 运行
 
@@ -23,7 +23,18 @@ go run ./cmd/core
 
 ### 配置
 
-Core 启动时读取 `config.yaml`（可用 `CORE_CONFIG` 指定路径），示例见 `core/config.example.yaml`，包含 `llm`、`asr`、`tts`、`vad`、`interview` 段。四类模型均走 OpenAI 兼容协议，敏感项可用环境变量覆盖：`LLM_API_KEY`、`ASR_API_KEY`、`TTS_API_KEY`（以及对应的 `*_BASE_URL`、`*_MODEL`）。
+Core 启动时读取 `config.yaml`（可用 `CORE_CONFIG` 指定路径），示例见 `core/config.example.yaml`，包含 `llm`、`asr`、`tts`、`vad`、`interview` 段。模型层通过统一接口接入 OpenAI 兼容协议与内置原生适配器，敏感项可用环境变量覆盖：`LLM_API_KEY`、`ASR_API_KEY`、`TTS_API_KEY`（以及对应的 `*_BASE_URL`、`*_MODEL`）。
+
+| 模型段 | `provider` | 协议与必填项 |
+|---|---|---|
+| LLM | `openai`、`openai-compatible` | OpenAI `/chat/completions` 流式协议 |
+| LLM | `anthropic` | Anthropic `/v1/messages` SSE；`model` 必填 |
+| ASR | `openai`、`openai-compatible` | OpenAI `/audio/transcriptions`（WAV） |
+| ASR | `deepgram` | Deepgram `/v1/listen`（WAV）；`model` 缺省 `nova-3` |
+| TTS | `openai`、`openai-compatible` | OpenAI `/audio/speech`（PCM 流） |
+| TTS | `elevenlabs` | ElevenLabs `/v1/text-to-speech/{voice_id}`（PCM 流）；`voice` 填 voice id，`sample_rate` 支持 16000/22050/24000/44100/48000 |
+
+原生适配器的 `base_url` 可省略使用官方默认地址，也可填写自定义网关；带或不带尾部 `/v1` 均可。切换 provider 时请同步更换对应的 `model` / `voice` / `api_key`。
 
 UI 的配置面板可编辑以上全部模型段与面试约束：API Key 留空保持不变；保存后写入 `config.yaml` 并热重建 Core 运行时，页面自动刷新应用新配置（Core 无需重启）。
 
