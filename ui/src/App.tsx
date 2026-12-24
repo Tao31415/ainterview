@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { type AudioPipe, createAudioPipe } from "./audio";
+import { type AudioPipe, createAudioPipe, preferredAudioFormat } from "./audio";
 import { type SessionSnapshotData, useTransport } from "./transport";
 
 interface RubricDimension {
@@ -459,6 +459,12 @@ export default function App() {
       </button>
 
       <h2>音频管线</h2>
+      <p data-testid="audio-format">
+        音频编码：
+        {preferredAudioFormat() === "pcm"
+          ? "PCM 48kHz 回退"
+          : "Opus 48kHz（WebCodecs）"}
+      </p>
       <button type="button" onClick={startAudio}>
         开启麦克风
       </button>

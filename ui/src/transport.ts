@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { preferredAudioFormat } from "./audio";
 
 export type FrameType =
   | "session.start"
@@ -50,7 +51,11 @@ const MAX_RETRY_DELAY_MS = 10000;
 
 function wsUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-  return `${protocol}://${window.location.host}/ws`;
+  const url = new URL(`${protocol}://${window.location.host}/ws`);
+  if (preferredAudioFormat() === "pcm") {
+    url.searchParams.set("audio", "pcm");
+  }
+  return url.toString();
 }
 
 export function useTransport(onBinary?: (data: ArrayBuffer) => void) {
