@@ -12,44 +12,12 @@ import {
 import { ConfigPanel } from "./ConfigPanel";
 import { FinalizationNotice } from "./FinalizationNotice";
 import { Readiness, deviceError, useReadiness } from "./Readiness";
+import { ScorePanel, useScoreUpdates } from "./ScorePanel";
 
 interface Turn {
   id: number;
   role: string;
   text: string;
-}
-
-interface ScoreDimension {
-  name: string;
-  score: number;
-}
-
-interface ScoreResult {
-  session_id: string;
-  overall: number;
-  dimensions: ScoreDimension[];
-  created_at: number;
-}
-
-interface SessionSummary {
-  session_id: string;
-  started_at: number;
-  ended_at: number;
-  overall: number;
-  scored: boolean;
-}
-
-interface SessionMessage {
-  id: number;
-  role: string;
-  text: string;
-}
-
-interface SessionDetail {
-  finalization?: Finalization;
-  session_id: string;
-  messages: SessionMessage[];
-  score: ScoreResult | null;
 }
 
 async function fetchHealth(): Promise<string> {
@@ -63,22 +31,6 @@ async function fetchHealth(): Promise<string> {
   } finally {
     window.clearTimeout(timer);
   }
-}
-
-async function fetchSessions(): Promise<SessionSummary[]> {
-  const res = await fetch("/sessions");
-  if (!res.ok) {
-    throw new Error(`sessions fetch failed: ${res.status}`);
-  }
-  return res.json();
-}
-
-async function fetchSessionDetail(sessionID: string): Promise<SessionDetail> {
-  const res = await fetch(`/sessions/${encodeURIComponent(sessionID)}`);
-  if (!res.ok) {
-    throw new Error(`session detail fetch failed: ${res.status}`);
-  }
-  return res.json();
 }
 
 export default function App() {
@@ -96,33 +48,15 @@ export default function App() {
   const activeRef = useRef(false);
   const controlRef = useRef(false);
   const [control, setControl] = useState(false);
-  const scoreRequest = useRef(0);
+  const scores = useScoreUpdates();
   const [message, setMessage] = useState("");
   const [audioError, setAudioError] = useState<string | null>(null);
   const [transcript, setTranscript] = useState<Turn[]>([]);
-  const [score, setScore] = useState<ScoreResult | null | undefined>(undefined);
-  const [scoring, setScoring] = useState(false);
-  const [scoreError, setScoreError] = useState<string | null>(null);
-  const [hasEndedSession, setHasEndedSession] = useState(false);
+  const [endedId, setEndedId] = useState("");
   const [finalization, setFinalization] = useState<Finalization>();
   const endingRef = useRef("");
   const [sessionStatus, setSessionStatus] = useState("idle");
-  const [selectedId, setSelectedId] = useState("");
-  const historyQuery = useQuery({
-    queryKey: ["sessions"],
-    queryFn: fetchSessions,
-  });
-  const history = historyQuery.data ?? [];
-  const detailQuery = useQuery({
-    queryKey: ["session", selectedId],
-    queryFn: () => fetchSessionDetail(selectedId),
-    enabled: !!selectedId,
-  });
-  const selectedSession = detailQuery.data;
-  const historyError =
-    historyQuery.error?.message ?? detailQuery.error?.message;
   const turnIdRef = useRef(0);
-  const scoringRef = useRef(false);
   const { status, send, sendBinary } = useTransport({
     onEvent: receiveEvent,
     onBinary(data) {
@@ -188,19 +122,6 @@ export default function App() {
     send({ type: "session.end", data: { session_id: sessionRef.current } });
   }
 
-  function beginScoring() {
-    scoreRequest.current++;
-    setScoreError(null);
-    scoringRef.current = true;
-    setScoring(true);
-  }
-
-  function rerunScore() {
-    if (status !== "open" || scoring || activeRef.current || noAnswers) return;
-    beginScoring();
-    send({ type: "score.rerun" });
-  }
-
   const bargeInCount = useMemo(
     () => events.filter((env) => env.type === "barge-in").length,
     [events],
@@ -216,7 +137,6 @@ export default function App() {
       stopAudio();
       setAudioError(null);
       setMessage("");
-      setSelectedId("");
     }
     endingRef.current = data.status === "finalizing" ? data.session_id : "";
     setFinalization(data.finalization);
@@ -226,24 +146,8 @@ export default function App() {
     setControl(isControl);
     setSessionStatus(data.status);
     setTranscript(messages);
-    const ended = data.status === "idle" && data.session_id !== "";
-    setHasEndedSession(ended);
-    scoringRef.current = false;
-    setScoring(false);
-    setScoreError(null);
-    const request = ++scoreRequest.current;
-    setScore(ended ? undefined : null);
-    if (ended) {
-      fetchSessionDetail(data.session_id)
-        .then((detail) => {
-          if (request === scoreRequest.current) setScore(detail.score);
-        })
-        .catch((err) => {
-          if (request === scoreRequest.current)
-            setScoreError(err instanceof Error ? err.message : String(err));
-        });
-    }
-    void historyQuery.refetch();
+    setEndedId(data.status === "idle" ? data.session_id : "");
+    scores.update();
   }
 
   // Process control and binary frames in arrival order. React may batch the
@@ -295,12 +199,25 @@ export default function App() {
           session_id?: string;
           text?: string;
           message?: string;
-          kind?: "llm" | "tts" | "asr" | "readonly";
+          kind?: string;
         }
       | undefined;
-    if (env.type === "score.result") {
-      void historyQuery.refetch();
-      if (data?.session_id === selectedId) void detailQuery.refetch();
+    if (
+      env.type === "score.result" ||
+      env.type === "score.status" ||
+      (env.type === "error" &&
+        (data?.kind === "scoring" ||
+          data?.kind === "score_request" ||
+          data?.kind === "no_answers"))
+    ) {
+      scores.update(
+        data?.session_id,
+        env.type === "error" && data?.kind !== "scoring"
+          ? data?.message
+          : undefined,
+      );
+      setEvents((prev) => [...prev, env]);
+      return;
     }
     if (data?.session_id && data.session_id !== sessionRef.current) return;
     setEvents((prev) => [...prev, env]);
@@ -331,7 +248,7 @@ export default function App() {
         audioPipeRef.current?.stopPlayback();
         break;
       case "session.idle": {
-        const idle = env.data as SessionSnapshotData & { scoring: boolean };
+        const idle = env.data as SessionSnapshotData;
         endingRef.current = "";
         setFinalization(idle.finalization);
         if (idle.messages) {
@@ -348,23 +265,10 @@ export default function App() {
         setControl(false);
         stopAudio();
         setSessionStatus("idle");
-        setHasEndedSession(true);
-        if (idle.scoring) beginScoring();
-        else {
-          scoringRef.current = false;
-          setScoring(false);
-          setScore(null);
-        }
-        void historyQuery.refetch();
+        setEndedId(idle.session_id);
+        scores.update(idle.session_id);
         break;
       }
-      case "score.result":
-        scoreRequest.current++;
-        setScore(env.data as ScoreResult);
-        scoringRef.current = false;
-        setScoring(false);
-        setScoreError(null);
-        break;
       case "error":
         if (
           data?.kind === "llm" ||
@@ -377,10 +281,6 @@ export default function App() {
           });
         } else if (data?.kind === "readonly") {
           setAudioError(data.message ?? "当前页面不可操作。");
-        } else if (scoringRef.current) {
-          setScoreError(data?.message ?? "评分失败");
-          scoringRef.current = false;
-          setScoring(false);
         } else {
           setAudioError(data?.message ?? "请求失败，请重新检查配置。");
         }
@@ -388,9 +288,6 @@ export default function App() {
     }
   }
 
-  const noAnswers =
-    hasEndedSession &&
-    !transcript.some((turn) => turn.role === "user" && turn.text.trim());
   const connected = status === "open";
   const active = connected && sessionStatus === "active" && control;
   const occupied = connected && sessionStatus === "active" && !control;
@@ -529,108 +426,12 @@ export default function App() {
                   ))}
             </div>
           </section>
-          <section className="panel">
-            <h2>面试评分</h2>
-            <div className="score" data-testid="score-panel">
-              {scoring ? (
-                <p>评分中…</p>
-              ) : scoreError ? (
-                <p className="error" data-testid="score-error">
-                  评分失败：{scoreError}
-                </p>
-              ) : score === undefined ? (
-                <p>评分加载中…</p>
-              ) : score === null ? (
-                <p data-testid="score-empty">
-                  {noAnswers ? "没有有效回答，无需评分。" : "暂无评分"}
-                </p>
-              ) : (
-                <>
-                  <p className="score-overall" data-testid="score-overall">
-                    总分：{score.overall.toFixed(1)}
-                  </p>
-                  <ul className="score-dimensions">
-                    {score.dimensions.map((dimension) => (
-                      <li key={dimension.name} className="score-row">
-                        <span>{dimension.name}</span>
-                        <span>{dimension.score.toFixed(1)}</span>
-                      </li>
-                    ))}
-                  </ul>
-                  <p className="note">
-                    会话 {score.session_id} ·{" "}
-                    {new Date(score.created_at).toLocaleString()}
-                  </p>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={rerunScore}
-                disabled={
-                  status !== "open" || scoring || !hasEndedSession || noAnswers
-                }
-              >
-                重新评分
-              </button>
-
-              <h3>历史会话</h3>
-              {historyError ? (
-                <p className="error">历史加载失败：{historyError}</p>
-              ) : null}
-              {history.length === 0 ? (
-                <p className="note">暂无历史会话</p>
-              ) : (
-                <ul className="history-list">
-                  {history.map((item) => (
-                    <li key={item.session_id}>
-                      <button
-                        type="button"
-                        className="history-item"
-                        onClick={() => setSelectedId(item.session_id)}
-                      >
-                        {new Date(item.ended_at).toLocaleString()} ·{" "}
-                        {item.scored
-                          ? `总分 ${item.overall.toFixed(1)}`
-                          : "未评分"}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {selectedSession ? (
-                <div className="history-detail" data-testid="history-detail">
-                  <h4>历史会话 {selectedSession.session_id}</h4>
-                  <FinalizationNotice info={selectedSession.finalization} />
-                  {selectedSession.score ? (
-                    <>
-                      <p>总分：{selectedSession.score.overall.toFixed(1)}</p>
-                      <ul className="score-dimensions">
-                        {selectedSession.score.dimensions.map((dimension) => (
-                          <li key={dimension.name} className="score-row">
-                            <span>{dimension.name}</span>
-                            <span>{dimension.score.toFixed(1)}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </>
-                  ) : (
-                    <p>未评分</p>
-                  )}
-                  <ul className="history-messages">
-                    {selectedSession.messages.map((message) => (
-                      <li key={message.id}>
-                        <span className="turn-role">{message.role}</span>{" "}
-                        <span>{message.text}</span>
-                      </li>
-                    ))}
-                  </ul>
-                  <button type="button" onClick={() => setSelectedId("")}>
-                    关闭
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          </section>
+          <ScorePanel
+            endedId={endedId}
+            connected={connected}
+            send={send}
+            requestError={scores.requestError}
+          />
           <details className="panel">
             <summary>事件流</summary>
             <pre data-testid="events">
