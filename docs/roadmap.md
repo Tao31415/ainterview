@@ -171,6 +171,30 @@ NODE_PATH="$pw_dir/node_modules" node scripts/verify-m1.cjs
 
 若没有真实设备和服务商的对照数据，保留“待测”状态。模拟服务只验证顺序、取消和回退，不用于宣称真人体验已提速。
 
+### 切片 28 本地验收记录
+
+[多套练习配置与开场快照 #30](https://github.com/Tao31415/ainterview/issues/30) 的本地验收使用真实 Core、Vite 和 Chromium 161.0.8219.4，模型服务运行在本机，语音由 Web Audio 合成。开场快照与首版兼容规则见 [ADR 0030](adr/0030-practice-config-snapshots.md)。
+
+| 场景 | 核对结果 |
+| --- | --- |
+| 首版数据库升级、重复启动 | 导入原角色、维度、题目库。缺少标准的首版维度可导入。重启不覆盖已编辑的配置，旧会话缺少依据时显示未知 |
+| 编辑甲、选择乙、重启后继续甲 | 两个通道各练两场。甲场文字和语音追问使用相同的原始提示，自动评分沿用甲。乙场使用乙的提示和维度。切回甲后重评乙，仍使用乙场开场维度 |
+| 保存失败与恢复 | 空名称、数据库写锁均保留旧配置。录音目录不可用时开场失败，重启后不会恢复出未开始的会话 |
+| 历史与布局 | 核对每场的角色、题目、评分标准与会话编号，375px 下无横向溢出。另复跑 M1 双通道 16 场连练通过 |
+
+**并发回归**　种子 `1798531294654728000` 下，原测试偶尔在第一页已经开场后才连接第二页。此时第二页收到进行中的只读快照符合协议。现在两页先完成握手，再并发开始，并同时核对只读页收到的广播和请求回执。另用发送文字后立即重复开始的时序，复现并修复回复读取面试约束和连接改写约束之间的数据竞争。以下三项在原种子下各通过 200 次，Core 全部 9 个包另通过 20 轮随机顺序竞态测试。
+
+在仓库根目录按上文准备 Playwright，执行专项复测。第一条命令在 zsh 或 bash 下过滤正常连接日志并保留测试失败状态。随机种子固定用例顺序，无法固定协程调度。
+
+```sh
+(cd core && set -o pipefail && go test -race -shuffle=on -count=1 -v ./internal/transport 2>&1 | awk '!/transport: client (connected|disconnected)/ && !/^(=== RUN|[[:space:]]*--- PASS)/')
+(cd core && go test -race -shuffle=1798531294654728000 -count=200 -run '^TestTransport(SingleControllerOnConcurrentStarts|RepeatStartDuringReply|UsesSessionPracticeSnapshotAfterEditAndSwitch)$' ./internal/transport)
+(cd core && go test -race -count=1 -run 'TestPractice|TestLegacy' ./internal/storage ./cmd/core)
+node scripts/verify-m1.cjs --practice
+```
+
+切片 28 验证了配置隔离，没有测量真实设备时延或外部模型效果。
+
 ## M3　回听与数据管理
 
 - 按[实际提出的问题](adr/0028-practice-by-asked-question.md)组织回答，将连续多段转录和文字补充归入同一题，临场追问单列。归属不明时由练习者确认。面试官保留文字，练习者可逐段回听自己的原声。

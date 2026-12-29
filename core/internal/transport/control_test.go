@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 
 	"github.com/Tao31415/ainterview/core/internal/analysis"
 	"github.com/Tao31415/ainterview/core/internal/interview"
@@ -131,35 +132,54 @@ func assertNoASR(t *testing.T, asr observedASR) {
 
 func TestTransportSingleControllerOnConcurrentStarts(t *testing.T) {
 	f := newControlFixture(t)
-	observed := observedASR{make(chan int, 4)}
-	f.asr = observed
+	t.Cleanup(f.closeStore)
 	url := f.server(t, nil)
 
-	type startResult struct {
-		id      string
-		control bool
+	// A page connecting after the first start legitimately sees an active
+	// snapshot. Finish both handshakes before racing the start commands.
+	var pages [2]*websocket.Conn
+	for i := range pages {
+		conn, snapshot := dialControl(t, url)
+		if snapshot.Status != StatusIdle || snapshot.Control || snapshot.SessionID != "" {
+			t.Fatalf("expected idle read-only snapshot, got %+v", snapshot)
+		}
+		pages[i] = conn
 	}
-	results := make(chan startResult, 2)
-	for range 2 {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	start := make(chan struct{})
+	writes := make(chan error, len(pages))
+	for _, page := range pages {
 		go func() {
-			conn, snapshot := dialControl(t, url)
-			if snapshot.Status != StatusIdle || snapshot.Control {
-				t.Errorf("expected idle read-only snapshot, got %+v", snapshot)
-			}
-			sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
-			status := expectEvent(t, conn, FrameSessionStatus)
-			results <- startResult{id: sessionIDOf(t, status), control: controlOf(t, status)}
+			<-start
+			writes <- wsjson.Write(ctx, page, Envelope{Type: FrameSessionStart})
 		}()
 	}
-	first, second := <-results, <-results
-	if first.id != second.id || first.id == "" {
-		t.Fatalf("concurrent starts created different sessions: %+v %+v", first, second)
+	close(start)
+	for range pages {
+		if err := <-writes; err != nil {
+			t.Fatal(err)
+		}
 	}
-	if first.control == second.control {
-		t.Fatalf("expected exactly one controller, got %+v %+v", first, second)
+
+	first := expectEvent(t, pages[0], FrameSessionStatus)
+	second := expectEvent(t, pages[1], FrameSessionStatus)
+	id := sessionIDOf(t, first)
+	if sessionIDOf(t, second) != id || controlOf(t, first) == controlOf(t, second) {
+		t.Fatalf("expected one session and one controller, got %+v %+v", first, second)
 	}
-	if f.store.SessionID() != first.id {
-		t.Fatalf("expected one active session %s, got %s", first.id, f.store.SessionID())
+	// The first status for the other page is the winner's broadcast. Also
+	// check its own start response so the broadcast cannot mask a second grant.
+	readonly := pages[0]
+	if controlOf(t, first) {
+		readonly = pages[1]
+	}
+	reply := expectEvent(t, readonly, FrameSessionStatus)
+	if sessionIDOf(t, reply) != id || controlOf(t, reply) {
+		t.Fatalf("concurrent start changed session or control: %+v", reply)
+	}
+	if f.store.SessionID() != id {
+		t.Fatalf("expected one active session %s, got %s", id, f.store.SessionID())
 	}
 }
 

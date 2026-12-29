@@ -1,16 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-
-let nextId = 0;
-function nextRowId() {
-  return String(++nextId);
-}
-
-interface RubricDimension {
-  name: string;
-  weight: number;
-  criteria: string;
-}
+import { PracticeConfigPanel } from "./PracticeConfigPanel";
 
 interface ProviderConfig {
   provider: string;
@@ -36,11 +26,6 @@ interface AppConfig {
   asr: ProviderConfig;
   tts: TTSConfig;
   vad: VADConfig;
-  interview: {
-    persona: string;
-    rubric?: RubricDimension[] | null;
-    question_bank?: string[] | null;
-  };
 }
 
 interface ProviderDraft extends Omit<ProviderConfig, "api_key_set"> {
@@ -53,18 +38,11 @@ interface TTSDraft extends ProviderDraft {
   sample_rate: number;
 }
 
-interface InterviewDraft {
-  persona: string;
-  rubric: (RubricDimension & { id: string })[];
-  question_bank: string;
-}
-
 interface ConfigDraft {
   llm: ProviderDraft;
   asr: ProviderDraft;
   tts: TTSDraft;
   vad: VADConfig;
-  interview: InterviewDraft;
 }
 
 function toConfigDraft(config: AppConfig): ConfigDraft {
@@ -95,16 +73,6 @@ function toConfigDraft(config: AppConfig): ConfigDraft {
       silence_ms: config.vad.silence_ms,
       sample_rate: config.vad.sample_rate,
     },
-    interview: {
-      persona: config.interview?.persona ?? "",
-      rubric: (config.interview?.rubric ?? []).map((dimension) => ({
-        id: nextRowId(),
-        name: dimension.name,
-        weight: dimension.weight,
-        criteria: dimension.criteria,
-      })),
-      question_bank: (config.interview?.question_bank ?? []).join("\n"),
-    },
   };
 }
 
@@ -116,7 +84,11 @@ async function fetchConfig(): Promise<AppConfig> {
   return res.json();
 }
 
-export function ConfigPanel() {
+export function ConfigPanel({
+  onSelectionChange,
+}: {
+  onSelectionChange?: (id: string) => void;
+}) {
   const config = useQuery({
     queryKey: ["config"],
     queryFn: fetchConfig,
@@ -127,7 +99,11 @@ export function ConfigPanel() {
     <section className="panel settings" aria-labelledby="settings-title">
       <h2 id="settings-title">配置</h2>
       {config.data ? (
-        <ConfigEditor config={config.data} />
+        <>
+          <PracticeConfigPanel onSelectionChange={onSelectionChange} />
+          <h3>模型与语音</h3>
+          <ConfigEditor config={config.data} />
+        </>
       ) : config.isError ? (
         <p className="error">
           无法读取配置，请检查 Core 进程。{" "}
@@ -157,59 +133,14 @@ function ConfigEditor({ config }: { config: AppConfig }) {
     }));
   }
 
-  function updateInterview(patch: Partial<InterviewDraft>) {
-    updateSection("interview", patch);
-  }
-
-  function updateRubric(id: string, patch: Partial<RubricDimension>) {
-    updateInterview({
-      rubric: draft.interview.rubric.map((row) =>
-        row.id === id ? { ...row, ...patch } : row,
-      ),
-    });
-  }
-
-  function addRubric() {
-    updateInterview({
-      rubric: [
-        ...draft.interview.rubric,
-        { id: nextRowId(), name: "", weight: 0.1, criteria: "" },
-      ],
-    });
-  }
-
-  function removeRubric(id: string) {
-    updateInterview({
-      rubric: draft.interview.rubric.filter((row) => row.id !== id),
-    });
-  }
-
   async function saveConfig() {
     setSaving(true);
     setSaveError(null);
-    const payload = {
-      llm: draft.llm,
-      asr: draft.asr,
-      tts: draft.tts,
-      vad: draft.vad,
-      interview: {
-        persona: draft.interview.persona,
-        rubric: draft.interview.rubric.map(({ name, weight, criteria }) => ({
-          name,
-          weight,
-          criteria,
-        })),
-        question_bank: draft.interview.question_bank
-          .split("\n")
-          .map((line) => line.trim())
-          .filter(Boolean),
-      },
-    };
     try {
       const res = await fetch("/config", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(draft),
       });
       if (!res.ok) {
         throw new Error(
@@ -383,58 +314,6 @@ function ConfigEditor({ config }: { config: AppConfig }) {
             }
           />
         </label>
-      </details>
-      <details open>
-        <summary>面试约束</summary>
-        <label>
-          Persona
-          <textarea
-            value={draft.interview.persona}
-            rows={2}
-            onChange={(e) => updateInterview({ persona: e.target.value })}
-          />
-        </label>
-        <h4>评分维度（rubric）</h4>
-        {draft.interview.rubric.map((dimension) => (
-          <div key={dimension.id} className="rubric-edit-row">
-            <input
-              value={dimension.name}
-              placeholder="维度名"
-              onChange={(e) =>
-                updateRubric(dimension.id, { name: e.target.value })
-              }
-            />
-            <input
-              type="number"
-              step="any"
-              value={dimension.weight}
-              placeholder="权重"
-              onChange={(e) =>
-                updateRubric(dimension.id, { weight: Number(e.target.value) })
-              }
-            />
-            <input
-              value={dimension.criteria}
-              placeholder="评分标准"
-              onChange={(e) =>
-                updateRubric(dimension.id, { criteria: e.target.value })
-              }
-            />
-            <button type="button" onClick={() => removeRubric(dimension.id)}>
-              删除
-            </button>
-          </div>
-        ))}
-        <button type="button" onClick={addRubric}>
-          添加维度
-        </button>
-        <h4>题目库</h4>
-        <textarea
-          value={draft.interview.question_bank}
-          rows={4}
-          placeholder="每行一道题"
-          onChange={(e) => updateInterview({ question_bank: e.target.value })}
-        />
       </details>
     </form>
   );

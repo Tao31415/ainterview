@@ -202,19 +202,25 @@ func (v *voicePipeline) publish(in *input, kind FrameType, text string, err erro
 		return
 	}
 	if in.reply.Err() == nil {
-		go v.respond(in, conv)
+		// Capture the practice before releasing the transition lock. A reply
+		// may outlive the session or overlap another start on this connection.
+		constraint := v.constraint
+		if practice := v.store.ActivePracticeConfig(); practice != nil {
+			constraint = practice.Constraint()
+		}
+		go v.respond(in, conv, constraint)
 	}
 }
 
 // Only the interviewer is interrupted by new input. The user's turn has
 // already been committed independently of this reply.
-func (v *voicePipeline) respond(in *input, conv session.Context) {
+func (v *voicePipeline) respond(in *input, conv session.Context, constraint interview.Constraint) {
 	ctx := in.reply
 	defer in.cancelReply()
 	if ctx.Err() != nil {
 		return
 	}
-	system := v.constraint.SystemPrompt()
+	system := constraint.SystemPrompt()
 	if conv.Summary != "" {
 		system += "\n\nConversation summary:\n" + conv.Summary
 	}

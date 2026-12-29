@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -173,7 +174,11 @@ func (s *Server) broadcast(ctx context.Context, typ FrameType, status any, exclu
 func (s *Server) snapshot(ctx context.Context, ownerID string) SessionSnapshotData {
 	status, sessionID, control := s.Conversation.attach(ctx, ownerID)
 	messages := s.messages(sessionID)
-	snapshot := SessionSnapshotData{Status: status, SessionID: sessionID, Control: control, Messages: messages}
+	practice := s.store.ActivePracticeConfig()
+	if status == StatusIdle && sessionID != "" {
+		practice, _, _ = s.store.SessionPracticeConfig(sessionID)
+	}
+	snapshot := SessionSnapshotData{Status: status, SessionID: sessionID, Control: control, Messages: messages, PracticeConfig: practice}
 	if s.closing != nil {
 		snapshot.Finalization = s.closing.progress()
 	} else if status == StatusIdle && sessionID != "" {
@@ -216,7 +221,18 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 		}
 		wasController := v.canWrite()
 		hadActive := s.Conversation.activeSessionID() != ""
-		claim, err := s.start(ctx, v.ownerID)
+		// Repeated starts and control transfers refer to the existing session.
+		// Only a new session can consume the page's next practice selection.
+		var practice *storage.PracticeConfig
+		if !hadActive {
+			var err error
+			practice, err = s.practiceForStart(env)
+			if err != nil {
+				v.fail(ctx, v.sessionID, err)
+				return
+			}
+		}
+		claim, err := s.start(ctx, v.ownerID, practice)
 		if err != nil {
 			v.fail(ctx, v.sessionID, err)
 			return
@@ -232,16 +248,15 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 		} else {
 			v.sessionID = ""
 		}
-		_ = v.writeEnv(ctx, Envelope{
-			Type: FrameSessionStatus,
-			Data: SessionStatus{Status: StatusActive, SessionID: claim.SessionID, Control: claim.Control},
-		})
+		status := SessionStatus{Status: StatusActive, SessionID: claim.SessionID, Control: claim.Control, PracticeConfig: s.store.ActivePracticeConfig()}
+		_ = v.writeEnv(ctx, Envelope{Type: FrameSessionStatus, Data: status})
 		if claim.Control {
 			if hadActive && !wasController {
 				// A read-only page recovered an active session: refresh its transcript.
 				_ = v.writeEnv(ctx, Envelope{Type: FrameSessionSnapshot, Data: s.snapshot(ctx, v.ownerID)})
 			}
-			s.broadcast(ctx, FrameSessionStatus, SessionStatus{Status: StatusActive, SessionID: claim.SessionID}, v.ownerID)
+			status.Control = false
+			s.broadcast(ctx, FrameSessionStatus, status, v.ownerID)
 		}
 	case FrameSessionEnd:
 		s.handleEnd(ctx, v, env)
@@ -255,6 +270,31 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 			Data: ErrorPayload{Message: "unknown frame type: " + string(env.Type)},
 		})
 	}
+}
+
+func (s *Server) practiceForStart(env Envelope) (*storage.PracticeConfig, error) {
+	payload, _ := env.Data.(map[string]any)
+	value, selected := payload["practice_config_id"]
+	id := storage.DefaultPracticeID
+	if selected {
+		var valid bool
+		id, valid = value.(string)
+		if !valid || id == "" {
+			return nil, errors.New("请选择有效的练习配置。")
+		}
+	}
+	p, ok, err := s.store.PracticeConfig(id)
+	if err != nil {
+		return nil, errors.New("无法读取练习配置，请重试。")
+	}
+	if !ok && !selected {
+		// Legacy callers using a store without an imported practice.
+		return nil, nil
+	}
+	if !ok {
+		return nil, errors.New("所选练习配置不存在，请重新选择。")
+	}
+	return &p, nil
 }
 
 // handleChat handles a chat.send text frame by driving the shared response

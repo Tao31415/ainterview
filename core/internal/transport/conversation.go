@@ -125,13 +125,17 @@ func (c *Conversation) attach(ctx context.Context, ownerID string) (status, id s
 
 // start creates one session when idle, returns the original session for the
 // controller, or reports the active session as occupied to another connection.
-func (c *Conversation) start(ctx context.Context, ownerID string) (claimResult, error) {
+func (c *Conversation) start(ctx context.Context, ownerID string, practice *storage.PracticeConfig) (claimResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	id := c.store.SessionID()
 	if id == "" {
 		var err error
-		id, err = c.store.StartSession()
+		if practice != nil {
+			id, err = c.store.StartSessionWithPracticeConfig(*practice)
+		} else {
+			id, err = c.store.StartSession()
+		}
 		if err != nil {
 			return claimResult{}, err
 		}

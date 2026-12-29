@@ -46,9 +46,20 @@ export interface Finalization {
 
 export interface SessionStatusData {
   finalization?: Finalization;
+  practice_config?: PracticeConfig;
   session_id: string;
   status: string;
   control: boolean;
+}
+
+export interface PracticeConfig {
+  id: string;
+  name: string;
+  persona: string;
+  rubric: { name: string; weight: number; criteria: string }[];
+  question_bank: string[];
+  created_at: string;
+  updated_at: string;
 }
 
 export interface ErrorData {

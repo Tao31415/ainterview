@@ -56,6 +56,8 @@ export default function App() {
   const [finalization, setFinalization] = useState<Finalization>();
   const endingRef = useRef("");
   const [sessionStatus, setSessionStatus] = useState("idle");
+  const [sessionPractice, setSessionPractice] = useState("");
+  const [practiceConfigID, setPracticeConfigID] = useState("");
   const turnIdRef = useRef(0);
   const { status, send, sendBinary } = useTransport({
     onEvent: receiveEvent,
@@ -145,6 +147,7 @@ export default function App() {
     controlRef.current = isControl;
     setControl(isControl);
     setSessionStatus(data.status);
+    setSessionPractice(data.practice_config?.name ?? "配置未知");
     setTranscript(messages);
     setEndedId(data.status === "idle" ? data.session_id : "");
     scores.update();
@@ -293,7 +296,11 @@ export default function App() {
   const occupied = connected && sessionStatus === "active" && !control;
   const finalizing = sessionStatus === "finalizing";
   const canStart =
-    !finalizing && connected && health.isSuccess && readiness.textReady;
+    !finalizing &&
+    connected &&
+    health.isSuccess &&
+    readiness.textReady &&
+    (sessionStatus === "active" || !!practiceConfigID);
 
   return (
     <main className="container">
@@ -345,6 +352,15 @@ export default function App() {
                     : "空闲"}
               </span>
             </div>
+            {(sessionStatus === "active" || finalizing) && (
+              <p
+                className="note"
+                data-testid="active-practice"
+                data-session={sessionRef.current}
+              >
+                本场配置 · {sessionPractice}
+              </p>
+            )}
             <p className="hint" aria-live="polite">
               {!connected || !health.isSuccess
                 ? "等待连接 Core…"
@@ -356,11 +372,13 @@ export default function App() {
                       ? micOn
                         ? "麦克风已开启，可随时打断面试官。"
                         : "可以输入文字，关闭麦克风时仅接收文字回复。"
-                      : !readiness.textReady
-                        ? "先配置并检查对话生成，再开始会话。"
-                        : readiness.voiceReady
-                          ? "语音与文字均可使用，开始后可开启麦克风。"
-                          : "可以开始文字练习，语音还需完成其余检查。"}
+                      : !practiceConfigID
+                        ? "请先加载并选择练习配置。"
+                        : !readiness.textReady
+                          ? "先配置并检查对话生成，再开始会话。"
+                          : readiness.voiceReady
+                            ? "语音与文字均可使用，开始后可开启麦克风。"
+                            : "可以开始文字练习，语音还需完成其余检查。"}
             </p>
             <div aria-live="polite">
               <FinalizationNotice
@@ -373,7 +391,12 @@ export default function App() {
               <button
                 type="button"
                 className="primary"
-                onClick={() => send({ type: "session.start" })}
+                onClick={() =>
+                  send({
+                    type: "session.start",
+                    data: { practice_config_id: practiceConfigID },
+                  })
+                }
                 disabled={!canStart}
               >
                 开始会话
@@ -441,7 +464,7 @@ export default function App() {
             </pre>
           </details>
         </div>
-        <ConfigPanel />
+        <ConfigPanel onSelectionChange={setPracticeConfigID} />
       </div>
     </main>
   );

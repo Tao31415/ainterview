@@ -2,9 +2,11 @@ package storage
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,6 +29,7 @@ type SessionSummary struct {
 	EndedAt   time.Time
 	Overall   float64
 	Scored    bool
+	Practice  *PracticeConfig
 }
 
 // DimensionScore is a per-dimension score.
@@ -54,6 +57,7 @@ type Store struct {
 	db          *sql.DB
 	audioDir    string
 	sessionID   string
+	practice    *PracticeConfig
 	audioFile   *os.File
 	interrupted *Checkpoint
 	gaps        []MissingInput
@@ -106,7 +110,18 @@ func (s *Store) migrate() error {
 CREATE TABLE IF NOT EXISTS sessions (
 	id TEXT PRIMARY KEY,
 	started_at INTEGER,
-	ended_at INTEGER
+	ended_at INTEGER,
+	practice_config_id TEXT,
+	practice_config TEXT
+);
+CREATE TABLE IF NOT EXISTS practice_configs (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	persona TEXT NOT NULL,
+	rubric TEXT NOT NULL,
+	question_bank TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS finalizations (
 	session_id TEXT PRIMARY KEY,
@@ -141,6 +156,20 @@ CREATE TABLE IF NOT EXISTS dimension_scores (
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
+	// Older databases already have sessions, so add the snapshot columns
+	// individually instead of relying on CREATE TABLE IF NOT EXISTS.
+	for _, column := range []string{"practice_config_id TEXT", "practice_config TEXT"} {
+		name := column[:strings.IndexByte(column, ' ')]
+		var present int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name=?`, name).Scan(&present); err != nil {
+			return fmt.Errorf("inspect session schema: %w", err)
+		}
+		if present == 0 {
+			if _, err := s.db.Exec("ALTER TABLE sessions ADD COLUMN " + column); err != nil {
+				return fmt.Errorf("add session column %s: %w", name, err)
+			}
+		}
+	}
 	// A new process cannot finish an old provider call. Do not bill it again.
 	if _, err := s.db.Exec("UPDATE scoring_jobs SET status=?, failure=? WHERE status=?", ScoreFailed, "Core 重启中断了评分，请重试。", ScoreRunning); err != nil {
 		return fmt.Errorf("recover scoring: %w", err)
@@ -167,6 +196,10 @@ func (s *Store) resumeOpenSession() error {
 	}
 	s.sessionID = id
 	s.audioFile = f
+	s.practice, _, err = s.SessionPracticeConfig(id)
+	if err != nil {
+		return err
+	}
 	if err := s.loadCheckpoint(id); err != nil {
 		return err
 	}
@@ -190,19 +223,40 @@ func (s *Store) resumeOpenSession() error {
 // StartSession creates a new session record and opens its audio file, returning
 // the session ID.
 func (s *Store) StartSession() (string, error) {
+	return s.StartSessionWithPracticeConfig(PracticeConfig{})
+}
+
+// StartSessionWithPracticeConfig snapshots the selected practice at the
+// boundary. Later edits therefore cannot change an active or historical
+// session's prompt or scoring rubric.
+func (s *Store) StartSessionWithPracticeConfig(p PracticeConfig) (string, error) {
 	id := fmt.Sprintf("%d", time.Now().UnixNano())
-	if _, err := s.db.Exec(
-		`INSERT INTO sessions (id, started_at) VALUES (?, ?)`,
-		id, time.Now().UnixMilli(),
-	); err != nil {
-		return "", fmt.Errorf("start session: %w", err)
+	var practice *PracticeConfig
+	var practiceID, snapshot any
+	if p.ID != "" {
+		practice = p.clone()
+		raw, err := json.Marshal(practice)
+		if err != nil {
+			return "", fmt.Errorf("snapshot practice config: %w", err)
+		}
+		practiceID, snapshot = p.ID, string(raw)
 	}
-	f, err := os.OpenFile(filepath.Join(s.audioDir, id+".pcm"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	// A session row is also a recovery marker. Do not commit one until
+	// the recording can be opened, or a failed start will revive on restart.
+	path := s.AudioPath(id)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return "", fmt.Errorf("open audio file: %w", err)
 	}
-	s.sessionID = id
-	s.audioFile = f
+	if _, err := s.db.Exec(
+		`INSERT INTO sessions (id, started_at, practice_config_id, practice_config) VALUES (?, ?, ?, ?)`,
+		id, time.Now().UnixMilli(), practiceID, snapshot,
+	); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", fmt.Errorf("start session: %w", err)
+	}
+	s.sessionID, s.audioFile, s.practice = id, f, practice
 	return id, nil
 }
 
@@ -226,6 +280,7 @@ func (s *Store) clearSession() {
 		s.audioFile.Close()
 		s.audioFile = nil
 	}
+	s.practice = nil
 	s.interrupted = nil
 	s.gaps = nil
 	s.sessionID = ""
@@ -234,6 +289,27 @@ func (s *Store) clearSession() {
 // SessionID returns the ID of the active session, or "" if none.
 func (s *Store) SessionID() string {
 	return s.sessionID
+}
+
+// SessionPracticeConfig returns the immutable practice snapshot captured when
+// a session started. A false result means this is a legacy session whose
+// practice conditions cannot be verified.
+func (s *Store) SessionPracticeConfig(sessionID string) (*PracticeConfig, bool, error) {
+	var raw sql.NullString
+	if err := s.db.QueryRow(`SELECT practice_config FROM sessions WHERE id=?`, sessionID).Scan(&raw); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("query session practice config: %w", err)
+	}
+	if !raw.Valid || strings.TrimSpace(raw.String) == "" {
+		return nil, false, nil
+	}
+	var p PracticeConfig
+	if err := json.Unmarshal([]byte(raw.String), &p); err != nil {
+		return nil, false, fmt.Errorf("decode session practice config: %w", err)
+	}
+	return &p, true, nil
 }
 
 // AudioPath returns the audio file path for a session.
@@ -416,7 +492,7 @@ func (s *Store) LatestEndedSessionID() (string, error) {
 // paired with its latest score when present.
 func (s *Store) ListSessions() ([]SessionSummary, error) {
 	rows, err := s.db.Query(`
-		SELECT s.id, s.started_at, s.ended_at, sc.overall,
+		SELECT s.id, s.started_at, s.ended_at, s.practice_config, sc.overall,
 			COALESCE(j.status,''), COALESCE(j.attempt,0), COALESCE(j.failure,'')
 		FROM sessions s
 		LEFT JOIN scoring_jobs j ON j.session_id = s.id
@@ -434,12 +510,19 @@ func (s *Store) ListSessions() ([]SessionSummary, error) {
 	for rows.Next() {
 		var item SessionSummary
 		var started, ended int64
+		var practice sql.NullString
 		var overall sql.NullFloat64
-		if err := rows.Scan(&item.ID, &started, &ended, &overall, &item.Status, &item.Attempt, &item.Error); err != nil {
+		if err := rows.Scan(&item.ID, &started, &ended, &practice, &overall, &item.Status, &item.Attempt, &item.Error); err != nil {
 			return nil, fmt.Errorf("scan session: %w", err)
 		}
 		item.StartedAt = time.UnixMilli(started)
 		item.EndedAt = time.UnixMilli(ended)
+		if practice.Valid && strings.TrimSpace(practice.String) != "" {
+			var snapshot PracticeConfig
+			if err := json.Unmarshal([]byte(practice.String), &snapshot); err == nil {
+				item.Practice = &snapshot
+			}
+		}
 		if overall.Valid {
 			item.Scored = true
 			if item.Status == "" {

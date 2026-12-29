@@ -30,7 +30,8 @@ func (f *finalization) progress() *storage.Finalization {
 }
 
 func (s *Server) closingStatus() SessionStatus {
-	return SessionStatus{Status: StatusFinalizing, SessionID: s.store.SessionID(), Finalization: s.closing.progress()}
+	id := s.store.SessionID()
+	return SessionStatus{Status: StatusFinalizing, SessionID: id, Finalization: s.closing.progress(), PracticeConfig: s.store.ActivePracticeConfig()}
 }
 
 func (s *Server) handleEnd(ctx context.Context, v *voicePipeline, env Envelope) {
@@ -114,11 +115,20 @@ func (f *finalization) advance() {
 	f.mu.Lock()
 	f.cancel()
 	id := f.store.SessionID()
+	practice := f.store.ActivePracticeConfig()
+	scorer := f.scorer
+	if scorer != nil && practice != nil {
+		scorer = scorer.WithRubric(practice.Rubric)
+	}
 	var msgs []storage.Message
 	var state storage.ScoreState
 	var err error
 	if !f.saveFailed {
-		msgs, state, err = f.store.CompleteFinalization(info, tail, f.scorer.Conditions(f.providers))
+		var conditions *storage.ScoreConditions
+		if scorer != nil {
+			conditions = scorer.Conditions(f.providers)
+		}
+		msgs, state, err = f.store.CompleteFinalization(info, tail, conditions)
 	}
 	if f.saveFailed || err != nil {
 		f.saveFailed = true
@@ -130,13 +140,13 @@ func (f *finalization) advance() {
 	f.mu.Unlock()
 
 	idle := SessionIdleData{
-		SessionSnapshotData: SessionSnapshotData{Status: StatusIdle, SessionID: id, Finalization: info, Messages: snapshotMessages(msgs)},
+		SessionSnapshotData: SessionSnapshotData{Status: StatusIdle, SessionID: id, Finalization: info, Messages: snapshotMessages(msgs), PracticeConfig: practice},
 		Scoring:             state.Status == storage.ScoreRunning,
 		ScoreState:          state,
 	}
 	f.broadcast(context.Background(), FrameSessionIdle, idle, "")
-	if idle.Scoring {
-		go f.runScoring(id, msgs, state.Attempt, f.scorer)
+	if idle.Scoring && scorer != nil {
+		go f.runScoring(id, msgs, state.Attempt, scorer)
 	}
 }
 

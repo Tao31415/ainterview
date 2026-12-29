@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -160,6 +161,121 @@ func newTestStore(t *testing.T) *storage.Store {
 	}
 	t.Cleanup(func() { store.Close() })
 	return store
+}
+
+func TestTransportRepeatStartDuringReply(t *testing.T) {
+	f := newControlFixture(t)
+	t.Cleanup(f.closeStore)
+	original, err := f.store.EnsurePracticeConfig(interview.Constraint{Persona: "original"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := f.store.CreatePracticeConfig(storage.PracticeConfig{Name: "next", Persona: "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, _ := dialControl(t, f.server(t, nil))
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionStart, Data: map[string]string{"practice_config_id": original.ID}})
+	id := sessionIDOf(t, expectEvent(t, conn, FrameSessionStatus))
+	// Do not wait for the asynchronous reply before the second start.
+	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "answer", TextOnly: true}})
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionStart, Data: map[string]string{"practice_config_id": next.ID}})
+	expectEvent(t, conn, FrameChatAccepted)
+	seen := map[FrameType]bool{}
+	for range 3 {
+		event := readEnvelope(t, conn)
+		if seen[event.Type] || sessionIDOf(t, event) != id {
+			t.Fatalf("duplicate or wrong session: %+v", event)
+		}
+		seen[event.Type] = true
+		switch event.Type {
+		case FrameLLMDelta, FrameLLMEnd:
+		case FrameSessionStatus:
+			practice := event.Data.(map[string]any)["practice_config"].(map[string]any)
+			if !controlOf(t, event) || practice["id"] != original.ID {
+				t.Fatalf("repeat start replaced the active practice: %+v", event)
+			}
+		default:
+			t.Fatalf("unexpected event: %+v", event)
+		}
+	}
+	// A stale next-session selection must not prevent recovery of this session.
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionStart, Data: map[string]string{"practice_config_id": "missing"}})
+	if repeat := expectEvent(t, conn, FrameSessionStatus); !controlOf(t, repeat) || sessionIDOf(t, repeat) != id {
+		t.Fatalf("repeat start lost control: %+v", repeat)
+	}
+}
+
+func TestTransportUsesSessionPracticeSnapshotAfterEditAndSwitch(t *testing.T) {
+	store := newTestStore(t)
+	first, err := store.EnsurePracticeConfig(interview.Constraint{
+		Persona:      "first interviewer",
+		Rubric:       []interview.RubricDimension{{Name: "depth", Criteria: "original criteria"}},
+		QuestionBank: []string{"first question"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.CreatePracticeConfig(storage.PracticeConfig{
+		Name: "second", Persona: "second interviewer", QuestionBank: []string{"second question"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	llm := &recordingLLM{}
+	// The scoring client differs from the chat client and has no default
+	// dimensions. Only the first practice can accept its "depth" score.
+	scorer := analysis.NewScorer(scoringLLM{}, nil)
+	server := NewServer(&model.Providers{LLM: llm}, NewConversation(session.NewSession(0), store), interview.Constraint{}, scorer, testVADConfig(), 24000)
+	srv := httptest.NewServer(http.HandlerFunc(server.Handle))
+	t.Cleanup(srv.Close)
+	url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+	conn, _ := dialControl(t, url)
+	start := func(practice storage.PracticeConfig) string {
+		t.Helper()
+		sendEnvelope(t, conn, Envelope{Type: FrameSessionStart, Data: map[string]string{"practice_config_id": practice.ID}})
+		return sessionIDOf(t, expectEvent(t, conn, FrameSessionStatus))
+	}
+	answer := func(text string, practice storage.PracticeConfig) {
+		t.Helper()
+		sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: text, TextOnly: true}})
+		expectEvent(t, conn, FrameChatAccepted)
+		expectEvent(t, conn, FrameLLMDelta)
+		expectEvent(t, conn, FrameLLMEnd)
+		if system, _ := llm.last(); system != practice.Constraint().SystemPrompt() {
+			t.Fatalf("wrong opening prompt for %s: %q", practice.ID, system)
+		}
+	}
+	for _, bad := range []any{"missing", "", 123} {
+		sendEnvelope(t, conn, Envelope{Type: FrameSessionStart, Data: map[string]any{"practice_config_id": bad}})
+		expectEvent(t, conn, FrameError)
+		if store.SessionID() != "" {
+			t.Fatal("invalid selection started a default session")
+		}
+	}
+	id := start(first)
+	answer("A1", first)
+	if _, err := store.UpdatePracticeConfig(first.ID, storage.PracticeConfig{Name: "edited", Persona: "edited interviewer"}); err != nil {
+		t.Fatal(err)
+	}
+	conn.CloseNow()
+	conn, snap := dialControl(t, url)
+	if !snap.Control || snap.SessionID != id || snap.PracticeConfig == nil || snap.PracticeConfig.Persona != first.Persona {
+		t.Fatalf("lost opening conditions after reconnect: %+v", snap)
+	}
+	answer("A2", first)
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
+	expectEvent(t, conn, FrameSessionIdle)
+	expectEvent(t, conn, FrameScoreResult)
+	if next := start(second); next == id {
+		t.Fatal("new practice reused session")
+	}
+	answer("B1", second)
+	sendEnvelope(t, conn, Envelope{Type: FrameScoreRerun, Data: map[string]any{"session_id": id, "score_attempt": 1}})
+	expectEvent(t, conn, FrameScoreStatus)
+	if got := sessionIDOf(t, expectEvent(t, conn, FrameScoreResult)); got != id {
+		t.Fatalf("rerun targeted %s instead of %s", got, id)
+	}
 }
 
 func readEnvelope(t *testing.T, conn *websocket.Conn) Envelope {
@@ -559,14 +675,23 @@ func TestTransportChatStreamsLLM(t *testing.T) {
 
 // recordingLLM captures the message history it receives.
 type recordingLLM struct {
+	mu           sync.Mutex
 	lastSystem   string
 	lastMessages []model.Message
 }
 
 func (r *recordingLLM) StreamChat(_ context.Context, system string, messages []model.Message, onDelta func(string) error) error {
+	r.mu.Lock()
 	r.lastSystem = system
 	r.lastMessages = messages
+	r.mu.Unlock()
 	return onDelta("ok")
+}
+
+func (r *recordingLLM) last() (string, []model.Message) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastSystem, r.lastMessages
 }
 
 func TestTransportChatUsesInterviewConstraintPrompt(t *testing.T) {
@@ -600,14 +725,15 @@ func TestTransportChatUsesInterviewConstraintPrompt(t *testing.T) {
 		}
 	}
 
-	if !strings.Contains(llm.lastSystem, "rigorous technical interviewer") {
-		t.Fatalf("expected persona in system prompt, got:\n%s", llm.lastSystem)
+	system, _ := llm.last()
+	if !strings.Contains(system, "rigorous technical interviewer") {
+		t.Fatalf("expected persona in system prompt, got:\n%s", system)
 	}
-	if !strings.Contains(llm.lastSystem, "depth") {
-		t.Fatalf("expected rubric in system prompt, got:\n%s", llm.lastSystem)
+	if !strings.Contains(system, "depth") {
+		t.Fatalf("expected rubric in system prompt, got:\n%s", system)
 	}
-	if !strings.Contains(llm.lastSystem, "Explain your hardest project.") {
-		t.Fatalf("expected question bank in system prompt, got:\n%s", llm.lastSystem)
+	if !strings.Contains(system, "Explain your hardest project.") {
+		t.Fatalf("expected question bank in system prompt, got:\n%s", system)
 	}
 }
 
@@ -648,13 +774,8 @@ func TestTransportChatUsesSessionContext(t *testing.T) {
 		{Role: "assistant", Content: "ok"},
 		{Role: "user", Content: "second"},
 	}
-	if len(llm.lastMessages) != len(want) {
-		t.Fatalf("expected %d messages in context, got %d: %v", len(want), len(llm.lastMessages), llm.lastMessages)
-	}
-	for i := range want {
-		if llm.lastMessages[i] != want[i] {
-			t.Fatalf("message %d: expected %v, got %v", i, want[i], llm.lastMessages[i])
-		}
+	if _, messages := llm.last(); !slices.Equal(messages, want) {
+		t.Fatalf("expected second turn context %+v, got %+v", want, messages)
 	}
 }
 

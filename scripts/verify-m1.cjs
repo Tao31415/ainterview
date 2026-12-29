@@ -35,7 +35,7 @@ function gate() {
 }
 
 function provider() {
-  const state = { asr: [], scores: [], replies: [] };
+  const state = { asr: [], scores: [], replies: [], prompts: [] };
   const server = http.createServer(async (req, res) => {
     const buffers = [];
     for await (const chunk of req) buffers.push(chunk);
@@ -77,6 +77,7 @@ function provider() {
       content = JSON.stringify(await result.promise);
     } else if (!system.includes("Reply with OK")) {
       state.replies.push(turns);
+      state.prompts.push(system);
       content = `追问 ${turns.at(-1)}`;
     }
     res.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -136,6 +137,20 @@ async function check(p, kind) {
     await row.getByRole("button").click();
   await visible(row, "可用");
 }
+async function savePractice(p, method, status = method === "PUT" ? 200 : 201) {
+  const [response] = await Promise.all([
+    p.waitForResponse(
+      (r) =>
+        r.request().method() === method &&
+        r.url().includes("/practice-configs"),
+    ),
+    click(p, "保存练习配置"),
+  ]);
+  assert.equal(response.status(), status);
+  await button(p, "保存练习配置").waitFor();
+  if (response.ok()) return response.json();
+}
+
 async function prepare(p, url) {
   await p.getByTestId("config").waitFor();
   for (const key of ["llm", "asr", "tts"]) {
@@ -147,9 +162,15 @@ async function prepare(p, url) {
     await block.getByLabel("Model", { exact: true }).fill("original");
     if (key === "tts") await block.getByLabel("Voice").fill("local");
   }
-  await click(p, "添加维度");
-  await p.getByPlaceholder("维度名").fill("depth");
-  await p.getByPlaceholder("评分标准").fill("original criteria");
+  const panel = p.getByTestId("practice-config");
+  await panel.getByLabel("当前练习配置").waitFor();
+  await panel.getByLabel("配置名称").fill("甲");
+  await panel.getByLabel("面试官角色").fill("original interviewer");
+  await click(panel, "添加练习评分维度");
+  await panel.getByPlaceholder("维度名").fill("depth");
+  await panel.getByPlaceholder("评分标准").fill("original criteria");
+  await panel.getByLabel("题目库").fill("original question");
+  await savePractice(p, "PUT");
   await Promise.all([p.waitForEvent("load"), click(p, "保存配置")]);
   await visible(p, "双工通道已连接");
   await check(p, "llm");
@@ -183,6 +204,139 @@ async function stop(child) {
     child.kill("SIGTERM");
     await once(child, "exit");
   }
+}
+
+async function verifyPractice(p, state, history, detail, row, restart) {
+  const panel = p.getByTestId("practice-config");
+  const selection = panel.getByLabel("当前练习配置");
+  const name = panel.getByLabel("配置名称");
+  const persona = panel.getByLabel("面试官角色");
+  const bank = panel.getByLabel("题目库");
+  const original = await selection.inputValue();
+  assert.equal(original, "default");
+  assert.equal(await persona.inputValue(), "original interviewer");
+  await click(p, "开始会话");
+  await visible(p, "进行中 · 控制页");
+  assert.equal(
+    await p.getByTestId("active-practice").innerText(),
+    "本场配置 · 甲",
+  );
+  await answer(p, "A1");
+  await name.fill("");
+  await savePractice(p, "PUT", 400);
+  await visible(panel, "名称不能为空");
+  await p.reload();
+  await visible(p, "进行中 · 控制页");
+  assert.equal(await name.inputValue(), "甲");
+  await name.fill("甲改后");
+  await persona.fill("edited interviewer");
+  await bank.fill("edited question");
+  await panel.getByPlaceholder("评分标准").fill("edited criteria");
+  await savePractice(p, "PUT");
+  await click(panel, "新建配置");
+  assert.equal(await name.inputValue(), "");
+  await name.fill("乙");
+  await persona.fill("second interviewer");
+  await bank.fill("second question");
+  await click(panel, "添加练习评分维度");
+  await panel.getByPlaceholder("维度名").fill("clarity");
+  await panel.getByPlaceholder("评分标准").fill("second criteria");
+  const second = await savePractice(p, "POST");
+  assert.notEqual(second.id, original);
+  await restart();
+  await p.reload();
+  await visible(p, "进行中 · 控制页");
+  assert.equal(await selection.inputValue(), second.id);
+  assert.equal(await selection.locator("option").count(), 2);
+  assert.equal(
+    await p.getByTestId("active-practice").innerText(),
+    "本场配置 · 甲",
+  );
+  await p.evaluate(() => {
+    window.allowed = true;
+  });
+  for (const kind of ["llm", "mic", "playback", "asr", "tts"])
+    await check(p, kind);
+  await click(p, "开始会话");
+  await microphone(p);
+  await voice(p, state, "A2");
+  await click(p, "结束会话");
+  await wait(() => state.scores.length === 1, "A evaluation");
+  const first = state.scores[0];
+  assert.deepEqual(first.turns, ["A1", "追问 A1", "A2", "追问 A2"]);
+  assert.equal(state.prompts[0], state.prompts[1]);
+  assert.match(state.prompts[1], /original interviewer/);
+  assert.match(state.prompts[1], /original question/);
+  assert.match(first.system, /original criteria/);
+  assert.doesNotMatch(first.system, /edited|second/);
+  first.release({ overall: 81, dimensions: [{ name: "depth", score: 81 }] });
+  await visible(p.getByTestId("current-score"), "总分：81.0");
+  await click(p, "开始会话");
+  await visible(p, "进行中 · 控制页");
+  assert.equal(
+    await p.getByTestId("active-practice").innerText(),
+    "本场配置 · 乙",
+  );
+  await answer(p, "B1");
+  await click(p, "结束会话");
+  await wait(() => state.scores.length === 2, "B evaluation");
+  const last = state.scores[1];
+  assert.match(state.prompts[2], /second interviewer/);
+  assert.match(state.prompts[2], /second question/);
+  assert.match(last.system, /second criteria/);
+  assert.doesNotMatch(last.system, /edited|original/);
+  assert.deepEqual(last.turns, ["B1", "追问 B1"]);
+  last.release({ overall: 92, dimensions: [{ name: "clarity", score: 92 }] });
+  await visible(p.getByTestId("current-score"), "总分：92.0");
+  await selection.selectOption(original);
+  await click(p, "重新评分");
+  await wait(() => state.scores.length === 3, "latest evaluation");
+  const rerun = state.scores[2];
+  assert.deepEqual(rerun.turns, last.turns);
+  assert.equal(
+    rerun.system,
+    last.system,
+    "latest evaluation lost its opening criteria",
+  );
+  rerun.release({ overall: 93, dimensions: [{ name: "clarity", score: 93 }] });
+  await visible(p.getByTestId("current-score"), "总分：93.0");
+  const sessions = await history();
+  assert.deepEqual(
+    sessions.map((s) => s.practice_config.name),
+    ["乙", "甲"],
+  );
+  for (const [session, label, prefix] of [
+    [sessions[1], "甲", "original"],
+    [sessions[0], "乙", "second"],
+  ]) {
+    const id = session.session_id;
+    const { practice_config: saved } = await detail(id);
+    assert.equal(saved.name, label);
+    assert.equal(saved.persona, `${prefix} interviewer`);
+    assert.deepEqual(saved.question_bank, [`${prefix} question`]);
+    assert.equal(saved.rubric[0].criteria, `${prefix} criteria`);
+    await row(id).click();
+    const snapshot = p
+      .getByTestId("history-detail")
+      .getByTestId("session-practice-config");
+    await visible(snapshot, label);
+    await snapshot.locator("summary").click();
+    for (const value of [
+      saved.persona,
+      saved.rubric[0].criteria,
+      saved.question_bank[0],
+    ])
+      await visible(snapshot, value);
+  }
+  await selection.selectOption(original);
+  assert.equal(await name.inputValue(), "甲改后");
+  assert.equal(await bank.inputValue(), "edited question");
+  await selection.selectOption(second.id);
+  assert.equal(await name.inputValue(), "乙");
+  await p.setViewportSize({ width: 375, height: 812 });
+  assert.ok(
+    await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+  );
 }
 
 async function verify(browser, mode) {
@@ -257,6 +411,21 @@ async function verify(browser, mode) {
       mode === "pcm" ? "PCM" : "Opus",
     );
     await prepare(p, `http://${host}:${server.address().port}/v1`);
+    if (process.argv.includes("--practice")) {
+      await verifyPractice(p, state, history, detail, row, async () => {
+        await stop(core);
+        await visible(p, "重连中");
+        core = spawn(`${scratch}/core`, [], { env, stdio: "ignore" });
+        await visible(p, "双工通道已连接");
+      });
+      assert.deepEqual(errors, []);
+      console.log(
+        "PASS",
+        mode,
+        "practice snapshots, failed save, edit, switch, restart, voice, prompt, score, rerun, history, 375px",
+      );
+      return;
+    }
     await other.goto(url);
     await check(other, "llm");
     assert.deepEqual(await history(), []);
