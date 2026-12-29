@@ -46,7 +46,7 @@
 
 同场两段识别逆序返回时，转录按开口顺序各保存一次，追问和评分都能看到两段回答。另用 Chromium 和合成音频验证两种通道。结束后旧音源队列已清空，上一场迟到的评分没有覆盖新场面板。尚未使用真实麦克风或外部模型测量性能。
 
-上表中的 0 表示没有消息。切片 23 取消已结束场次的未完成任务，尚不等待末句，空场仍会发起评分。切片 26 要沿用同一场景验证收尾期间禁止开始 B、正常返回的末句只保存一次以及超时明确标记缺失。切片 27 再验证空场不调用评分。
+上表中的 0 表示没有消息。切片 23 取消已结束场次的未完成任务，尚不等待末句，空场仍会发起评分。下方切片 26 用相同场景验证了末句保存、超时标记和无有效回答时跳过评分。切片 27 继续核对按场评分状态及结果校验。
 
 可从仓库根目录运行以下 [WebSocket 回归用例](../core/internal/transport/server_test.go)，无需外部模型服务。
 
@@ -88,6 +88,28 @@ go test -race -count=1 ./cmd/core -run 'TestFirstRun|TestProviderCheck|TestConfi
 cd core
 go test -race -shuffle=on -count=20 ./...
 go test -race -count=1 ./internal/transport -run 'TestTransport(SingleController|ControlPage|RecoveryAnd|RestartKeeps|IdleInput)'
+```
+
+**切片 26 验证记录**　复用切片 23 的两条通道。在 `edeeb73` 发送 10 帧语音、不等静音就结束，Opus 和 PCM 均直接返回 `session.idle`，末句没有进入转录。现在有待处理输入时先返回 `session.status` 的 `finalizing`。以首次收到结束请求为起点，默认等待 5 秒，期间拒绝发言和新开场。无需等待识别时直接保存。
+
+| 场景 | 核对结果 |
+| --- | --- |
+| A 未判停，结束后拦住识别，尝试开始 B，再放行 | B 未创建也未排队。A 只保存一条末句，无追问。评分仍在等待时可开始 B，B 的转录和评分输入均只含 B 的内容 |
+| 两段语音夹一条文字，第二段先返回，重连后再放行第一段 | 快照仍是收尾中，待识别 1 段。评分材料依次为第一段、文字、第二段。带 A 编号的迟到结束不能结束 B |
+| 第一段超时，第二段语音与文字已经返回 | 重连、重复结束和尝试开始都保持原截止时间。仅第一段标记超时，后两段按顺序送评。B 开始后放行的旧结果被丢弃 |
+| 文字回复挂起或正在合成时结束 | 采集音轨终止，已调度的音源停止。迟到的生成内容和音频不再显示、保存或播放 |
+| 刷新页面、收尾中重启 Core | 刷新仍展示收尾进度。重启保留已保存内容和排队文字，未恢复的识别标为缺失。同场不会重新开放输入 |
+| 用另一连接持有 SQLite 写锁 | 页面保留「重试保存」，没有提前进入历史或评分。释放锁后重试只写入、评分各一次。首次写入受阻时重启也能找回结束请求 |
+| 只有一段语音且识别失败或只返回空白 | 详情显示对应缺失原因，无有效回答，未请求评分 |
+
+`session.status` 和 `session.snapshot` 在收尾中返回 `finalization`，包含截止时间（`deadline_at`，毫秒时间戳）、总段数、待识别数、缺失段和保存失败标记。重试保存时发送带原 `session_id` 的 `session.end`。最终的 `session.idle` 携带已保存的完整转录和是否发起评分。历史详情的 `finalization.missing` 用从 1 开始的位置标明收尾队列中的缺失范围。旧场次无此字段。
+
+浏览器验收使用真实 Core、Vite、Chromium、隔离数据目录和本机模拟服务。分别用 `?audio=opus` 和 `?audio=pcm` 覆盖未判停、超时刷新、写锁重试、重启、生成中结束、合成中结束、空白转录和识别失败。用 Web Audio 合成输入，核对音轨状态、音源停止、历史详情和实际送评材料。未使用真实麦克风、扬声器或外部模型。双工回归通过可控信号放行服务响应，超时用例缩短等待上限，浏览器使用默认 5 秒。
+
+```sh
+cd core
+go test -race -count=1 ./internal/transport -run 'TestTransport(Finalization|LateASR|SpeechDoesNot|DelayedReplies|RecoveryAnd|OverlappingScores)'
+go test -race -shuffle=on -count=20 ./...
 ```
 
 **阶段验收**　用同一套测试分别跑 Opus 和 PCM。连续两场交替执行语音、文字、打断、断线和结束，核对页面、历史详情与评分输入。对末句分别覆盖判停前结束、识别中结束、超时后返回。再验证同场连续开口不会丢掉前一段转录，文字回复挂起时仍能结束，重复开始再结束后重启仍为空闲。任何跨场写入、未说明的回答丢失或空会话得分都阻止进入 M2。收尾边界见 [ADR 0026](adr/0026-session-finalization-before-scoring.md)。

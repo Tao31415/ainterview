@@ -25,7 +25,19 @@ export interface Envelope {
   data?: unknown;
 }
 
+export interface Finalization {
+  deadline_at: number;
+  total: number;
+  pending: number;
+  missing?: {
+    position: number;
+    reason: "timeout" | "restart" | "recognition_failed" | "empty_transcript";
+  }[];
+  save_failed?: boolean;
+}
+
 export interface SessionStatusData {
+  finalization?: Finalization;
   session_id: string;
   status: string;
   control: boolean;
@@ -40,10 +52,7 @@ export interface SnapshotMessage {
   text: string;
 }
 
-export interface SessionSnapshotData {
-  status: string;
-  session_id: string;
-  control: boolean;
+export interface SessionSnapshotData extends SessionStatusData {
   messages: SnapshotMessage[];
 }
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -44,10 +45,15 @@ type Score struct {
 // Store persists session text/metadata in SQLite and audio in files, with
 // real-time append (ADR 0003).
 type Store struct {
-	db        *sql.DB
-	audioDir  string
-	sessionID string
-	audioFile *os.File
+	// Serialize shutdown with background finalization so a late ASR result
+	// cannot replace a new process's checkpoint after this store closes.
+	finalizeMu  sync.Mutex
+	closed      bool
+	db          *sql.DB
+	audioDir    string
+	sessionID   string
+	audioFile   *os.File
+	interrupted *Checkpoint
 }
 
 // NewStore opens (or creates) the SQLite database and audio directory.
@@ -70,9 +76,11 @@ func NewStore(dbPath, audioDir string) (*Store, error) {
 	}
 	s := &Store{db: db, audioDir: audioDir}
 	if err := s.migrate(); err != nil {
+		s.Close()
 		return nil, err
 	}
 	if err := s.resumeOpenSession(); err != nil {
+		s.Close()
 		return nil, err
 	}
 	return s, nil
@@ -80,6 +88,9 @@ func NewStore(dbPath, audioDir string) (*Store, error) {
 
 // Close closes the database and any open audio file.
 func (s *Store) Close() error {
+	s.finalizeMu.Lock()
+	defer s.finalizeMu.Unlock()
+	s.closed = true
 	if s.audioFile != nil {
 		s.audioFile.Close()
 		s.audioFile = nil
@@ -93,6 +104,10 @@ CREATE TABLE IF NOT EXISTS sessions (
 	id TEXT PRIMARY KEY,
 	started_at INTEGER,
 	ended_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS finalizations (
+	session_id TEXT PRIMARY KEY,
+	progress TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS messages (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -138,7 +153,7 @@ func (s *Store) resumeOpenSession() error {
 	}
 	s.sessionID = id
 	s.audioFile = f
-	return nil
+	return s.loadCheckpoint(id)
 }
 
 // StartSession creates a new session record and opens its audio file, returning
@@ -171,12 +186,17 @@ func (s *Store) EndSession() error {
 	); err != nil {
 		return fmt.Errorf("end session: %w", err)
 	}
+	s.clearSession()
+	return nil
+}
+
+func (s *Store) clearSession() {
 	if s.audioFile != nil {
 		s.audioFile.Close()
 		s.audioFile = nil
 	}
+	s.interrupted = nil
 	s.sessionID = ""
-	return nil
 }
 
 // SessionID returns the ID of the active session, or "" if none.
