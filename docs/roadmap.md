@@ -1,6 +1,6 @@
 # ainterview 开发路线图
 
-**2026-12-29，M1 进行中。** 首版已完成 22 个切片。[切片 23](https://github.com/Tao31415/ainterview/issues/25) 已通过 [PR #49](https://github.com/Tao31415/ainterview/pull/49) 合入 `main`。[切片 24 首次打开与配置检查](https://github.com/Tao31415/ainterview/issues/26) 已在本地通过验证，尚未合并。下一项是[切片 25 单页控制](https://github.com/Tao31415/ainterview/issues/27)。首版问题及复现步骤见[首版核对记录](roadmap-baseline.md)。
+**2026-12-29，M1 已通过本地验收。** 首版已完成 22 个切片。[切片 23](https://github.com/Tao31415/ainterview/issues/25) 已通过 [PR #49](https://github.com/Tao31415/ainterview/pull/49) 合入 `main`。切片 24–25 在[草稿 PR #50](https://github.com/Tao31415/ainterview/pull/50)，[切片 26](https://github.com/Tao31415/ainterview/issues/28) 和[切片 27](https://github.com/Tao31415/ainterview/issues/29) 均在独立本地分支。切片 24–27 尚未合并。首版问题及复现步骤见[首版核对记录](roadmap-baseline.md)。
 
 ## 产品目标
 
@@ -102,7 +102,7 @@ go test -race -count=1 ./internal/transport -run 'TestTransport(SingleController
 | 用另一连接持有 SQLite 写锁 | 页面保留「重试保存」，没有提前进入历史或评分。释放锁后重试只写入、评分各一次。首次写入受阻时重启也能找回结束请求 |
 | 只有一段语音且识别失败或只返回空白 | 详情显示对应缺失原因，无有效回答，未请求评分 |
 
-`session.status` 和 `session.snapshot` 在收尾中返回 `finalization`，包含截止时间（`deadline_at`，毫秒时间戳）、总段数、待识别数、缺失段和保存失败标记。重试保存时发送带原 `session_id` 的 `session.end`。最终的 `session.idle` 携带已保存的完整转录和是否发起评分。历史详情的 `finalization.missing` 用从 1 开始的位置标明收尾队列中的缺失范围。旧场次无此字段。
+`session.status` 和 `session.snapshot` 在收尾中返回 `finalization`，包含截止时间（`deadline_at`，毫秒时间戳）、总段数、待识别数、缺失段和保存失败标记。重试保存时发送带原 `session_id` 的 `session.end`。最终的 `session.idle` 携带已保存的完整转录和是否发起评分。历史详情的 `finalization.missing` 用从 1 开始的位置标明收尾队列中的缺失范围。切片 27 增补了点击结束前已确认的缺失，带 `before_end: true`，从本场第一条练习者输入开始计数。旧场次无此字段。
 
 浏览器验收使用真实 Core、Vite、Chromium、隔离数据目录和本机模拟服务。分别用 `?audio=opus` 和 `?audio=pcm` 覆盖未判停、超时刷新、写锁重试、重启、生成中结束、合成中结束、空白转录和识别失败。用 Web Audio 合成输入，核对音轨状态、音源停止、历史详情和实际送评材料。未使用真实麦克风、扬声器或外部模型。双工回归通过可控信号放行服务响应，超时用例缩短等待上限，浏览器使用默认 5 秒。
 
@@ -112,7 +112,38 @@ go test -race -count=1 ./internal/transport -run 'TestTransport(Finalization|Lat
 go test -race -shuffle=on -count=20 ./...
 ```
 
-**阶段验收**　用同一套测试分别跑 Opus 和 PCM。连续两场交替执行语音、文字、打断、断线和结束，核对页面、历史详情与评分输入。对末句分别覆盖判停前结束、识别中结束、超时后返回。再验证同场连续开口不会丢掉前一段转录，文字回复挂起时仍能结束，重复开始再结束后重启仍为空闲。任何跨场写入、未说明的回答丢失或空会话得分都阻止进入 M2。收尾边界见 [ADR 0026](adr/0026-session-finalization-before-scoring.md)。
+### 切片 27 和 M1 验收记录
+
+[切片 27](https://github.com/Tao31415/ainterview/issues/29) 覆盖用户故事 9–10。调整前，空对象、空值、120 分等 10 组非法响应会触发成功事件。识别在点击结束前失败时，历史详情还会漏掉缺失原因。现按 [ADR 0026](adr/0026-session-finalization-before-scoring.md) 将收尾、可用材料与初始评分状态一次提交。界面从选中会话的详情读取结果，材料完整性与评分状态分别展示。
+
+| 验收场景 | 结果 |
+| --- | --- |
+| 空场、仅面试官发言、纯空白、全部缺失 | 评分服务零调用。摘要没有分数，详情显示无需评分 |
+| 有效回答与缺失并存 | 识别在结束前失败和收尾超时都保留原因。模拟服务只收到已保存的有效内容，未插入缺失占位或零分 |
+| 分数与维度 | 0 和 100 均可保存。缺字段、空值、数值溢出、越界、额外、重复或不匹配的维度均失败。无维度时只接受总分或空维度列表。非法重评保留旧总分、维度和时间 |
+| B 比 A 先评分完成 | B 先得 100 分。A 随后得 0 分或返回非法的 120 分，B 始终保持选中。切回 A 后刷新，仍能看到对应分数或失败原因。重试 A 得 82 分，B 不变 |
+| 修改模型和评分维度、重复重试 | 重试仍使用原模型、维度和回答。更换服务地址时拒绝向新服务送出原材料，恢复地址后可重试。同一尝试编号重复发送不多写 |
+| SQLite 写锁、评分中重启 | 写锁期间显示保存失败，释放后可重试。重启时未完成的评分转为可重试的失败。下一场正在输入文字时重试原场，控制权、未发草稿和转录不变 |
+
+**浏览器验收**　真实 Core、Vite、Chromium 160.0.8195.19，使用隔离目录、本机模拟服务和 Web Audio 合成信号。Opus 与 PCM 各从空配置启动，先拒绝麦克风并用文字练习，再恢复权限。每条通道各跑 3 对连续会话，分别在未判停、识别中、识别超时后放行末句。另各跑一对评分中重启与下一场重试，共 16 场。核对双页只允许一个控制页、重复开始、打断停播、结束停麦、断线恢复、375px 宽度、模型输入、历史和评分事件。无串场、静默丢段、重复写入、非法分数入库或页面异常。另复测切片 26 的 16 组浏览器场景，均通过。未验证物理麦克风、扬声器或外部模型质量。
+
+**复测**　在仓库根目录运行以下命令。Core 以 WebSocket 驱动，使用 HTTP 历史和模拟服务收到的请求交叉核对。浏览器脚本会临时编译 Core，为两种通道分别启动本机服务并在结束后清理。需先安装项目依赖，使用带 `fetch` 的 Node.js 和可加载的 `playwright` 包。如已有独立 Playwright 环境，可将 `NODE_PATH` 指向对应的 `node_modules`，用 `CHROMIUM_BIN` 指定本机 Chromium 可执行文件。
+
+```sh
+(cd core && go test -race -shuffle=on -count=20 ./... && go vet ./... && go build ./...)
+(cd core && go test -race -count=1 ./cmd/core ./internal/transport -run 'TestScore|TestTransport(Score|Scoring|OverlappingScores|Finalization|LateASR)')
+(cd ui && node_modules/.bin/biome check . && node_modules/.bin/tsc -b && node_modules/.bin/vite build)
+node scripts/verify-m1.cjs
+```
+
+尚未安装 Playwright 时，可在临时目录准备浏览器依赖，不修改项目依赖清单。
+
+```sh
+pw_dir="$(mktemp -d)"
+npm install --prefix "$pw_dir" --no-save playwright
+"$pw_dir/node_modules/.bin/playwright" install chromium
+NODE_PATH="$pw_dir/node_modules" node scripts/verify-m1.cjs
+```
 
 ## M2　对话提速与练习配置
 
