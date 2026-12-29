@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -202,15 +201,6 @@ func snapshotMessages(stored []storage.Message) []SnapshotMessage {
 	return messages
 }
 
-func hasAnswer(stored []storage.Message) bool {
-	for _, m := range stored {
-		if m.Role == "user" && strings.TrimSpace(m.Content) != "" {
-			return true
-		}
-	}
-	return false
-}
-
 // handleFrame routes a single control/event frame.
 func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope) {
 	switch env.Type {
@@ -255,8 +245,8 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 		}
 	case FrameSessionEnd:
 		s.handleEnd(ctx, v, env)
-	case FrameScoreRerun:
-		s.handleScoreRerun(ctx, v)
+	case FrameScoreRetry, FrameScoreRerun:
+		s.handleScoring(ctx, v, env)
 	case FrameChatSend:
 		s.handleChat(ctx, v, env)
 	default:
@@ -265,43 +255,6 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 			Data: ErrorPayload{Message: "unknown frame type: " + string(env.Type)},
 		})
 	}
-}
-
-// handleScoreRerun re-scores the most recently ended session using the current
-// scorer configuration.
-func (s *Server) handleScoreRerun(ctx context.Context, v *voicePipeline) {
-	if s.scorer == nil {
-		_ = v.writeEnv(ctx, Envelope{
-			Type: FrameError,
-			Data: ErrorPayload{Message: "scoring is not configured"},
-		})
-		return
-	}
-	sessionID, err := s.store.LatestEndedSessionID()
-	if err != nil {
-		_ = v.writeEnv(ctx, Envelope{
-			Type: FrameError,
-			Data: ErrorPayload{Message: err.Error()},
-		})
-		return
-	}
-	if sessionID == "" {
-		_ = v.writeEnv(ctx, Envelope{
-			Type: FrameError,
-			Data: ErrorPayload{Message: "no ended session to score"},
-		})
-		return
-	}
-	msgs, err := s.store.Messages(sessionID)
-	if err != nil {
-		s.reportScoreError(v, sessionID, err)
-		return
-	}
-	if !hasAnswer(msgs) {
-		_ = v.writeEnv(ctx, Envelope{Type: FrameError, Data: ErrorPayload{SessionID: sessionID, Kind: "no_answers", Message: "没有可评分的回答。"}})
-		return
-	}
-	go s.runScoring(sessionID, msgs, v)
 }
 
 // handleChat handles a chat.send text frame by driving the shared response
@@ -333,50 +286,6 @@ func toModelMessages(messages []session.Message) []model.Message {
 		out[i] = model.Message{Role: m.Role, Content: m.Content}
 	}
 	return out
-}
-
-// runScoring scores a finished session asynchronously: it scores the persisted
-// transcript against the rubric, writes the result back, and pushes
-// a score.result event to the UI.
-func (s *Server) runScoring(sessionID string, msgs []storage.Message, v *voicePipeline) {
-	if sessionID == "" || s.scorer == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	score, err := s.scorer.Score(ctx, sessionID, msgs)
-	if err != nil {
-		s.reportScoreError(v, sessionID, err)
-		return
-	}
-	score.CreatedAt = time.Now()
-	if err := s.store.SaveScore(score); err != nil {
-		s.reportScoreError(v, sessionID, err)
-		return
-	}
-	if v == nil {
-		s.broadcast(context.Background(), FrameScoreResult, scoreResultData(score), "")
-	} else {
-		_ = v.writeEnv(context.Background(), Envelope{
-			Type: FrameScoreResult,
-			Data: scoreResultData(score),
-		})
-	}
-}
-
-// reportScoreError logs a scoring failure and notifies the UI.
-func (s *Server) reportScoreError(v *voicePipeline, sessionID string, err error) {
-	reason := model.FailureMessage(err)
-	log.Printf("transport: scoring: %s", reason)
-	if v == nil {
-		s.broadcast(context.Background(), FrameError, ErrorPayload{SessionID: sessionID, Message: "scoring failed: " + reason}, "")
-	} else {
-		_ = v.writeEnv(context.Background(), Envelope{
-			Type: FrameError,
-			Data: ErrorPayload{SessionID: sessionID, Message: "scoring failed: " + reason},
-		})
-	}
 }
 
 func scoreResultData(score storage.Score) ScoreResultData {

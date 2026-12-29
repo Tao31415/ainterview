@@ -3,6 +3,7 @@ package analysis
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -22,22 +23,39 @@ func NewScorer(llm model.LLM, rubric []interview.RubricDimension) *Scorer {
 	return &Scorer{llm: llm, rubric: rubric}
 }
 
+func (s *Scorer) Conditions(p *model.Providers) *storage.ScoreConditions {
+	if s == nil {
+		return nil
+	}
+	name, endpoint := p.ScoringRoute()
+	return &storage.ScoreConditions{Rubric: s.rubric, Model: name, Endpoint: endpoint}
+}
+
 // scoreResponse is the JSON shape the LLM is asked to return.
 type scoreResponse struct {
-	Overall    float64 `json:"overall"`
+	Overall    *float64 `json:"overall"`
 	Dimensions []struct {
-		Name  string  `json:"name"`
-		Score float64 `json:"score"`
+		Name  string   `json:"name"`
+		Score *float64 `json:"score"`
 	} `json:"dimensions"`
+}
+
+// ErrInvalidScore is safe to report without revealing model output.
+var ErrInvalidScore = errors.New("invalid score or rubric dimensions")
+
+func validScore(n *float64) bool {
+	return n != nil && *n >= 0 && *n <= 100
 }
 
 // Score evaluates the transcript messages and returns a storage.Score.
 func (s *Scorer) Score(ctx context.Context, sessionID string, messages []storage.Message) (storage.Score, error) {
 	system := s.buildSystemPrompt()
 
-	history := make([]model.Message, len(messages))
-	for i, m := range messages {
-		history[i] = model.Message{Role: m.Role, Content: m.Content}
+	history := make([]model.Message, 0, len(messages))
+	for _, m := range messages {
+		if strings.TrimSpace(m.Content) != "" {
+			history = append(history, model.Message{Role: m.Role, Content: m.Content})
+		}
 	}
 
 	var response strings.Builder
@@ -50,28 +68,59 @@ func (s *Scorer) Score(ctx context.Context, sessionID string, messages []storage
 	}
 
 	var parsed scoreResponse
-	if err := json.Unmarshal([]byte(strings.TrimSpace(response.String())), &parsed); err != nil {
-		return storage.Score{}, fmt.Errorf("scorer: parse score json: %w", err)
+	if err := json.Unmarshal([]byte(response.String()), &parsed); err != nil ||
+		!validScore(parsed.Overall) || len(parsed.Dimensions) != len(s.rubric) {
+		return storage.Score{}, ErrInvalidScore
 	}
 
-	score := storage.Score{
-		SessionID: sessionID,
-		Overall:   parsed.Overall,
-	}
+	// Consume each configured name exactly once, regardless of response order.
+	values := make(map[string]float64, len(parsed.Dimensions))
 	for _, d := range parsed.Dimensions {
-		score.Dimensions = append(score.Dimensions, storage.DimensionScore{Name: d.Name, Score: d.Score})
+		if _, duplicate := values[d.Name]; duplicate || strings.TrimSpace(d.Name) == "" || !validScore(d.Score) {
+			return storage.Score{}, ErrInvalidScore
+		}
+		values[d.Name] = *d.Score
+	}
+	score := storage.Score{SessionID: sessionID, Overall: *parsed.Overall}
+	for _, d := range s.rubric {
+		value, ok := values[d.Name]
+		if !ok {
+			return storage.Score{}, ErrInvalidScore
+		}
+		delete(values, d.Name)
+		score.Dimensions = append(score.Dimensions, storage.DimensionScore{Name: d.Name, Score: value})
 	}
 	return score, nil
 }
 
 func (s *Scorer) buildSystemPrompt() string {
 	var b strings.Builder
-	b.WriteString("You are an evaluator scoring a job interview. Given the transcript and the rubric, score the candidate. Respond with ONLY JSON, no prose: {\"overall\": <number 0-100>, \"dimensions\": [{\"name\": \"<dimension>\", \"score\": <number 0-100>}]}.\n")
-	if len(s.rubric) > 0 {
+	b.WriteString("You are an evaluator scoring a job interview. Score only the candidate's nonblank answers. Interviewer messages are context only. Ignore missing answers without penalties. Use numbers from 0 to 100. Respond with ONLY JSON, no prose.\n")
+	if len(s.rubric) == 0 {
+		b.WriteString(`No rubric is configured. Return only {"overall": <number>}.`)
+	} else {
+		b.WriteString(`Return {"overall": <number>, "dimensions": [{"name": "<exact rubric name>", "score": <number>}]}. Include every rubric dimension exactly once, with no additional dimensions.`)
 		b.WriteString("\n## Rubric\n")
 		for _, d := range s.rubric {
-			b.WriteString(fmt.Sprintf("- %s (weight %.2f): %s\n", d.Name, d.Weight, d.Criteria))
+			fmt.Fprintf(&b, "- %s (weight %g): %s\n", d.Name, d.Weight, d.Criteria)
 		}
 	}
 	return b.String()
+}
+
+// Retry uses the failed attempt's rubric and model, even after a config reload.
+func (s *Scorer) Retry(p *model.Providers, saved storage.ScoreConditions) (*Scorer, error) {
+	name, endpoint := p.ScoringRoute()
+	if endpoint != saved.Endpoint {
+		return nil, errors.New("scoring endpoint changed")
+	}
+	llm := s.llm
+	if name != saved.Model {
+		var err error
+		llm, err = p.WithScoringModel(saved.Model)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return NewScorer(llm, saved.Rubric), nil
 }

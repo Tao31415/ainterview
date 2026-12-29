@@ -726,7 +726,7 @@ func (scoringLLM) StreamChat(_ context.Context, _ string, _ []model.Message, onD
 
 func TestTransportScoresSessionOnEnd(t *testing.T) {
 	store := newTestStore(t)
-	scorer := analysis.NewScorer(scoringLLM{}, nil)
+	scorer := analysis.NewScorer(scoringLLM{}, []interview.RubricDimension{{Name: "depth"}})
 	srv := httptest.NewServer(http.HandlerFunc(NewServer(&model.Providers{LLM: fakeLLM{}, ASR: fakeASR{"hello voice"}, TTS: fakeTTS{[]byte{0xAA, 0xBB}}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
@@ -802,7 +802,7 @@ func (c *countingScoringLLM) StreamChat(_ context.Context, _ string, _ []model.M
 func TestTransportScoreRerun(t *testing.T) {
 	store := newTestStore(t)
 	llm := &countingScoringLLM{}
-	scorer := analysis.NewScorer(llm, nil)
+	scorer := analysis.NewScorer(llm, []interview.RubricDimension{{Name: "depth"}})
 	srv := httptest.NewServer(http.HandlerFunc(NewServer(&model.Providers{LLM: fakeLLM{}, ASR: fakeASR{"hello voice"}, TTS: fakeTTS{[]byte{0xAA, 0xBB}}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
@@ -862,7 +862,7 @@ func TestTransportScoreRerun(t *testing.T) {
 
 func TestTransportScoreRerunWithoutEndedSession(t *testing.T) {
 	store := newTestStore(t)
-	scorer := analysis.NewScorer(scoringLLM{}, nil)
+	scorer := analysis.NewScorer(scoringLLM{}, []interview.RubricDimension{{Name: "depth"}})
 	srv := httptest.NewServer(http.HandlerFunc(NewServer(&model.Providers{LLM: fakeLLM{}, ASR: fakeASR{"hello voice"}, TTS: fakeTTS{[]byte{0xAA, 0xBB}}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 

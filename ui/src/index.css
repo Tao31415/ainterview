@@ -255,7 +255,7 @@ summary::marker {
 .config h4 {
   font-size: 14px;
 }
-.score > p {
+.score p {
   margin: 12px 0;
 }
 
@@ -318,12 +318,42 @@ summary::marker {
   text-align: left;
 }
 
-.history-detail {
-  margin-top: 0.75rem;
-  padding: 0.75rem;
-  border: 1px solid #e5e7eb;
-  border-radius: 0.375rem;
-  background: #fff;
+.history-item,
+.session-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.session-label {
+  color: var(--muted);
+  font-size: 14px;
+  margin-top: 16px;
+}
+.history-item[aria-pressed="true"] {
+  border-color: var(--brand);
+  background: #eff9f7;
+}
+.score [data-status="failed"] {
+  color: #a43925;
+}
+.score [data-status="scoring"] {
+  color: #80510a;
+}
+.score [data-status="success"] {
+  color: var(--brand);
+}
+.score .finalization p {
+  margin: 0;
+}
+.history-messages li {
+  font-size: 14px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.history-messages .turn-role {
+  display: inline-block;
 }
 
 .rubric-edit-row {

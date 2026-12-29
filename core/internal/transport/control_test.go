@@ -337,7 +337,7 @@ func TestTransportRecoveryAndStalePageCommands(t *testing.T) {
 
 func TestTransportRestartKeepsOneControllerAndIdleAfterEnd(t *testing.T) {
 	f := newControlFixture(t)
-	scorer := analysis.NewScorer(scoringLLM{}, nil)
+	scorer := analysis.NewScorer(scoringLLM{}, []interview.RubricDimension{{Name: "depth"}})
 	url := f.server(t, scorer)
 
 	a, _ := dialControl(t, url)
