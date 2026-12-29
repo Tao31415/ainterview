@@ -91,6 +91,8 @@ export default function App() {
   const [events, setEvents] = useState<Envelope[]>([]);
   const sessionRef = useRef("");
   const activeRef = useRef(false);
+  const controlRef = useRef(false);
+  const [control, setControl] = useState(false);
   const scoreRequest = useRef(0);
   const [message, setMessage] = useState("");
   const [audioError, setAudioError] = useState<string | null>(null);
@@ -124,6 +126,8 @@ export default function App() {
     onDisconnect() {
       readiness.disconnect();
       activeRef.current = false;
+      controlRef.current = false;
+      setControl(false);
       audioPipeRef.current?.stopPlayback();
     },
   });
@@ -190,8 +194,12 @@ export default function App() {
     [events],
   );
 
-  function restoreSession(data: SessionStatusData, messages: Turn[]) {
-    const active = data.status === "active";
+  function restoreSession(
+    data: SessionStatusData,
+    messages: Turn[],
+    isControl: boolean,
+  ) {
+    const active = data.status === "active" && isControl;
     if (!active || data.session_id !== sessionRef.current) {
       stopAudio();
       setAudioError(null);
@@ -200,9 +208,11 @@ export default function App() {
     }
     sessionRef.current = data.session_id;
     activeRef.current = active;
+    controlRef.current = isControl;
+    setControl(isControl);
     setSessionStatus(data.status);
     setTranscript(messages);
-    const ended = !active && data.session_id !== "";
+    const ended = data.status !== "active" && data.session_id !== "";
     setHasEndedSession(ended);
     scoringRef.current = false;
     setScoring(false);
@@ -238,6 +248,7 @@ export default function App() {
           role,
           text,
         })),
+        data.control,
       );
       setEvents([env]);
       return;
@@ -245,8 +256,20 @@ export default function App() {
     if (env.type === "session.status") {
       const data = env.data as SessionStatusData;
       if (data.session_id !== sessionRef.current) {
-        restoreSession(data, []);
+        restoreSession(data, [], data.control);
         setEvents([env]);
+      } else {
+        const active = data.status === "active" && data.control;
+        activeRef.current = active;
+        controlRef.current = data.control;
+        setControl(data.control);
+        setSessionStatus(data.status);
+        if (!active) {
+          stopAudio();
+          setAudioError(null);
+          setMessage("");
+        }
+        setEvents((prev) => [...prev, env]);
       }
       return;
     }
@@ -291,6 +314,8 @@ export default function App() {
         break;
       case "session.idle":
         activeRef.current = false;
+        controlRef.current = false;
+        setControl(false);
         stopAudio();
         setSessionStatus("idle");
         setHasEndedSession(true);
@@ -305,7 +330,11 @@ export default function App() {
         setScoreError(null);
         break;
       case "error":
-        if (data?.kind) {
+        if (
+          data?.kind === "llm" ||
+          data?.kind === "tts" ||
+          data?.kind === "asr"
+        ) {
           readiness.update(data.kind, {
             state: "failed",
             message: data.message,
@@ -322,9 +351,9 @@ export default function App() {
   }
 
   const connected = status === "open";
-  const active = connected && sessionStatus === "active";
-  const canStart =
-    connected && health.isSuccess && readiness.textReady && !active;
+  const active = connected && sessionStatus === "active" && control;
+  const occupied = connected && sessionStatus === "active" && !control;
+  const canStart = connected && health.isSuccess && readiness.textReady;
 
   return (
     <main className="container">
@@ -363,21 +392,27 @@ export default function App() {
             <div className="section-heading">
               <h2>面试练习</h2>
               <span className="hint">
-                {sessionStatus === "active" ? "进行中" : "空闲"}
+                {sessionStatus === "active"
+                  ? control
+                    ? "进行中 · 控制页"
+                    : "进行中 · 只读"
+                  : "空闲"}
               </span>
             </div>
             <p className="hint" aria-live="polite">
               {!connected || !health.isSuccess
                 ? "等待连接 Core…"
-                : active
-                  ? micOn
-                    ? "麦克风已开启，可随时打断面试官。"
-                    : "可以输入文字，关闭麦克风时仅接收文字回复。"
-                  : !readiness.textReady
-                    ? "先配置并检查对话生成，再开始会话。"
-                    : readiness.voiceReady
-                      ? "语音与文字均可使用，开始后可开启麦克风。"
-                      : "可以开始文字练习，语音还需完成其余检查。"}
+                : occupied
+                  ? "已有控制页正在进行会话，当前页面仅可查看历史；控制页断开后可再次点击「开始会话」继续本场。"
+                  : active
+                    ? micOn
+                      ? "麦克风已开启，可随时打断面试官。"
+                      : "可以输入文字，关闭麦克风时仅接收文字回复。"
+                    : !readiness.textReady
+                      ? "先配置并检查对话生成，再开始会话。"
+                      : readiness.voiceReady
+                        ? "语音与文字均可使用，开始后可开启麦克风。"
+                        : "可以开始文字练习，语音还需完成其余检查。"}
             </p>
             <div className="actions">
               <button

@@ -28,6 +28,7 @@ export interface Envelope {
 export interface SessionStatusData {
   session_id: string;
   status: string;
+  control: boolean;
 }
 
 export interface ErrorData {
@@ -42,6 +43,7 @@ export interface SnapshotMessage {
 export interface SessionSnapshotData {
   status: string;
   session_id: string;
+  control: boolean;
   messages: SnapshotMessage[];
 }
 
