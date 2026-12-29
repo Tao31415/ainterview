@@ -130,7 +130,7 @@ func (a *coreApp) rebuild(cfg *config.Config) error {
 
 func (a *coreApp) rebuildWith(cfg *config.Config, providers *model.Providers) {
 	scorer := analysis.NewScorer(providers.LLM, cfg.Interview.Rubric)
-	server := transport.NewServer(providers.LLM, providers.ASR, providers.TTS, a.conversation, cfg.Interview, scorer, cfg.VAD, cfg.TTS.SampleRate)
+	server := transport.NewServer(providers, a.conversation, cfg.Interview, scorer, cfg.VAD, cfg.TTS.SampleRate)
 	a.mu.Lock()
 	a.cfg = cfg
 	a.ws = server

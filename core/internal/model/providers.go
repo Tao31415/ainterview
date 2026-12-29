@@ -27,9 +27,10 @@ type ProviderRegistry struct {
 
 // Providers holds the model clients selected from one configuration snapshot.
 type Providers struct {
-	LLM LLM
-	ASR ASR
-	TTS TTS
+	LLM    LLM
+	ASR    ASR
+	TTS    TTS
+	config *config.Config
 }
 
 // DefaultProviderRegistry returns the built-in OpenAI-compatible and native
@@ -98,7 +99,7 @@ func (r *ProviderRegistry) Build(cfg *config.Config) (*Providers, error) {
 	if err != nil {
 		return nil, fmt.Errorf("init tts provider %q: %w", ttsName, err)
 	}
-	return &Providers{LLM: llm, ASR: asr, TTS: tts}, nil
+	return &Providers{LLM: llm, ASR: asr, TTS: tts, config: cfg}, nil
 }
 
 func normalizeProviderName(name string) string {

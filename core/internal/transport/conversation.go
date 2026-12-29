@@ -93,6 +93,7 @@ type input struct {
 	published   chan struct{}
 	reply       context.Context
 	cancelReply context.CancelFunc
+	textOnly    bool
 }
 
 func (c *Conversation) accept(id string) *input {

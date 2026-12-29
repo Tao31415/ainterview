@@ -19,9 +19,7 @@ import (
 
 // Server handles WebSocket connections on the duplex channel.
 type Server struct {
-	llm model.LLM
-	asr model.ASR
-	tts model.TTS
+	providers *model.Providers
 	*Conversation
 	constraint    interview.Constraint
 	scorer        *analysis.Scorer
@@ -30,8 +28,8 @@ type Server struct {
 }
 
 // NewServer creates a transport server.
-func NewServer(llm model.LLM, asr model.ASR, tts model.TTS, conversation *Conversation, constraint interview.Constraint, scorer *analysis.Scorer, vadCfg config.VADConfig, ttsSampleRate int) *Server {
-	return &Server{llm: llm, asr: asr, tts: tts, Conversation: conversation, constraint: constraint, scorer: scorer, vadConfig: vadCfg, ttsSampleRate: ttsSampleRate}
+func NewServer(providers *model.Providers, conversation *Conversation, constraint interview.Constraint, scorer *analysis.Scorer, vadCfg config.VADConfig, ttsSampleRate int) *Server {
+	return &Server{providers: providers, Conversation: conversation, constraint: constraint, scorer: scorer, vadConfig: vadCfg, ttsSampleRate: ttsSampleRate}
 }
 
 // Handle upgrades an HTTP request to a WebSocket connection and serves the
@@ -44,7 +42,8 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
-	ctx := r.Context()
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
 	log.Printf("transport: client connected")
 
 	if err := writeEnvelope(ctx, conn, Envelope{Type: FrameHello}); err != nil {
@@ -59,7 +58,7 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 	// Browsers without WebCodecs select the 48kHz mono S16LE PCM fallback via
 	// /ws?audio=pcm; the default remains Opus packets.
 	pcmMode := r.URL.Query().Get("audio") == "pcm"
-	v, err := newVoicePipeline(conn, s.asr, s.tts, s.llm, s.Conversation, s.constraint, s.vadConfig, s.ttsSampleRate, pcmMode)
+	v, err := newVoicePipeline(conn, s.providers.ASR, s.providers.TTS, s.providers.LLM, s.Conversation, s.constraint, s.vadConfig, s.ttsSampleRate, pcmMode)
 	if err != nil {
 		log.Printf("transport: init voice pipeline: %v", err)
 		return
@@ -127,6 +126,8 @@ func (s *Server) snapshot() SessionSnapshotData {
 // handleFrame routes a single control/event frame.
 func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope) {
 	switch env.Type {
+	case FrameProviderCheck:
+		s.handleProviderCheck(ctx, v, env)
 	case FrameSessionStart:
 		id, err := s.start()
 		if err != nil {
@@ -208,7 +209,8 @@ func (s *Server) handleChat(ctx context.Context, v *voicePipeline, env Envelope)
 		return
 	}
 	text, _ := payload["text"].(string)
-	if !v.chat(text) {
+	textOnly, _ := payload["text_only"].(bool)
+	if !v.chat(text, textOnly) {
 		_ = v.writeEnv(ctx, Envelope{Type: FrameError, Data: ErrorPayload{Message: "no active session on this connection"}})
 	}
 }
@@ -257,11 +259,12 @@ func (s *Server) runScoring(sessionID string, v *voicePipeline) {
 
 // reportScoreError logs a scoring failure and notifies the UI.
 func (s *Server) reportScoreError(v *voicePipeline, sessionID string, err error) {
-	log.Printf("transport: scoring: %v", err)
+	reason := model.FailureMessage(err)
+	log.Printf("transport: scoring: %s", reason)
 	if v != nil {
 		_ = v.writeEnv(context.Background(), Envelope{
 			Type: FrameError,
-			Data: ErrorPayload{SessionID: sessionID, Message: "scoring failed: " + err.Error()},
+			Data: ErrorPayload{SessionID: sessionID, Message: "scoring failed: " + reason},
 		})
 	}
 }

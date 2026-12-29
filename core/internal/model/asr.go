@@ -53,5 +53,8 @@ func (c *ASRClient) Transcribe(ctx context.Context, wav []byte) (string, error) 
 	if err != nil {
 		return "", fmt.Errorf("asr transcribe: %w", err)
 	}
+	if tr == nil || !tr.JSON.Text.Valid() {
+		return "", fmt.Errorf("asr: missing transcription text")
+	}
 	return tr.Text, nil
 }

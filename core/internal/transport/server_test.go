@@ -136,7 +136,7 @@ func decodeOpusPacket(t *testing.T, packet []byte, sampleRate int) []byte {
 func newTestServer(t *testing.T) *websocket.Conn {
 	t.Helper()
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(&model.Providers{LLM: fakeLLM{}, ASR: fakeASR{"hello voice"}, TTS: fakeTTS{[]byte{0xAA, 0xBB}}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -255,7 +255,7 @@ func TestTransportHandshakeAndControlFrames(t *testing.T) {
 
 func TestTransportSnapshotRestoresActiveSession(t *testing.T) {
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(&model.Providers{LLM: fakeLLM{}, ASR: fakeASR{"hello voice"}, TTS: fakeTTS{[]byte{0xAA, 0xBB}}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 	url := "ws" + srv.URL[len("http"):] + "/ws"
 
@@ -312,7 +312,7 @@ func TestTransportSnapshotRestoresActiveSession(t *testing.T) {
 
 func TestTransportSnapshotRestoresLatestEndedSession(t *testing.T) {
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(&model.Providers{LLM: fakeLLM{}, ASR: fakeASR{"hello voice"}, TTS: fakeTTS{[]byte{0xAA, 0xBB}}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 	url := "ws" + srv.URL[len("http"):] + "/ws"
 
@@ -425,7 +425,7 @@ func TestTransportVoiceTurn(t *testing.T) {
 func TestTransportPCMVoiceTurn(t *testing.T) {
 	store := newTestStore(t)
 	ttsAudio := []byte{0xAA, 0xBB}
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello pcm"}, fakeTTS{ttsAudio}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(&model.Providers{LLM: fakeLLM{}, ASR: fakeASR{"hello pcm"}, TTS: fakeTTS{ttsAudio}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws?audio=pcm"
@@ -579,7 +579,7 @@ func TestTransportChatUsesInterviewConstraintPrompt(t *testing.T) {
 		QuestionBank: []string{"Explain your hardest project."},
 	}
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), constraint, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(&model.Providers{LLM: llm, ASR: fakeASR{"hello voice"}, TTS: fakeTTS{[]byte{0xAA, 0xBB}}}, NewConversation(session.NewSession(0), store), constraint, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -614,7 +614,7 @@ func TestTransportChatUsesInterviewConstraintPrompt(t *testing.T) {
 func TestTransportChatUsesSessionContext(t *testing.T) {
 	llm := &recordingLLM{}
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(&model.Providers{LLM: llm, ASR: fakeASR{"hello voice"}, TTS: fakeTTS{[]byte{0xAA, 0xBB}}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -660,7 +660,7 @@ func TestTransportChatUsesSessionContext(t *testing.T) {
 
 func TestTransportPersistsChatAndAudio(t *testing.T) {
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(&model.Providers{LLM: fakeLLM{}, ASR: fakeASR{"hello voice"}, TTS: fakeTTS{[]byte{0xAA, 0xBB}}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -727,7 +727,7 @@ func (scoringLLM) StreamChat(_ context.Context, _ string, _ []model.Message, onD
 func TestTransportScoresSessionOnEnd(t *testing.T) {
 	store := newTestStore(t)
 	scorer := analysis.NewScorer(scoringLLM{}, nil)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(&model.Providers{LLM: fakeLLM{}, ASR: fakeASR{"hello voice"}, TTS: fakeTTS{[]byte{0xAA, 0xBB}}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -803,7 +803,7 @@ func TestTransportScoreRerun(t *testing.T) {
 	store := newTestStore(t)
 	llm := &countingScoringLLM{}
 	scorer := analysis.NewScorer(llm, nil)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(&model.Providers{LLM: fakeLLM{}, ASR: fakeASR{"hello voice"}, TTS: fakeTTS{[]byte{0xAA, 0xBB}}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -859,7 +859,7 @@ func TestTransportScoreRerun(t *testing.T) {
 func TestTransportScoreRerunWithoutEndedSession(t *testing.T) {
 	store := newTestStore(t)
 	scorer := analysis.NewScorer(scoringLLM{}, nil)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(&model.Providers{LLM: fakeLLM{}, ASR: fakeASR{"hello voice"}, TTS: fakeTTS{[]byte{0xAA, 0xBB}}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -892,7 +892,7 @@ func (failingScoringLLM) StreamChat(_ context.Context, _ string, _ []model.Messa
 func TestTransportScoringFailureEmitsError(t *testing.T) {
 	store := newTestStore(t)
 	scorer := analysis.NewScorer(failingScoringLLM{}, nil)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(&model.Providers{LLM: fakeLLM{}, ASR: fakeASR{"hello voice"}, TTS: fakeTTS{[]byte{0xAA, 0xBB}}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -938,7 +938,7 @@ func (b *blockingTTS) Synthesize(ctx context.Context, _ string) ([]byte, error) 
 func TestTransportBargeInCancelsInFlightTTS(t *testing.T) {
 	tts := &blockingTTS{started: make(chan struct{}), cancelled: make(chan struct{})}
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, tts, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(&model.Providers{LLM: fakeLLM{}, ASR: fakeASR{"hello voice"}, TTS: tts}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -1019,7 +1019,7 @@ func (g *gatedStreamingTTS) StreamSynthesize(ctx context.Context, _ string, onCh
 func TestTransportStreamsTTSBeforeCompletion(t *testing.T) {
 	tts := &gatedStreamingTTS{started: make(chan struct{}), proceed: make(chan struct{})}
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, tts, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(&model.Providers{LLM: fakeLLM{}, ASR: fakeASR{"hello voice"}, TTS: tts}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -1060,7 +1060,7 @@ func TestTransportStreamsTTSBeforeCompletion(t *testing.T) {
 func TestTransportStreamsPCMTTSBeforeCompletion(t *testing.T) {
 	tts := &gatedStreamingTTS{started: make(chan struct{}), proceed: make(chan struct{})}
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, tts, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(&model.Providers{LLM: fakeLLM{}, ASR: fakeASR{"hello voice"}, TTS: tts}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws?audio=pcm"
@@ -1139,7 +1139,7 @@ func receive[T any](t *testing.T, ch <-chan T) T {
 
 func voiceServer(t *testing.T, mode string, asr model.ASR, llm model.LLM, tts model.TTS, scorer *analysis.Scorer) string {
 	t.Helper()
-	server := NewServer(llm, asr, tts, NewConversation(session.NewSession(0), newTestStore(t)), interview.Constraint{}, scorer, testVADConfig(), 24000)
+	server := NewServer(&model.Providers{LLM: llm, ASR: asr, TTS: tts}, NewConversation(session.NewSession(0), newTestStore(t)), interview.Constraint{}, scorer, testVADConfig(), 24000)
 	srv := httptest.NewServer(http.HandlerFunc(server.Handle))
 	t.Cleanup(srv.Close)
 	return "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws?audio=" + mode

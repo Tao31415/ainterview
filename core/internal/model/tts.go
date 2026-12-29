@@ -87,6 +87,9 @@ func (c *TTSClient) StreamSynthesize(ctx context.Context, text string, onChunk f
 		return fmt.Errorf("tts synthesize: %w", err)
 	}
 	defer res.Body.Close()
+	if err := validateAudioResponse(res); err != nil {
+		return err
+	}
 	buf := make([]byte, 4096)
 	for {
 		n, readErr := res.Body.Read(buf)

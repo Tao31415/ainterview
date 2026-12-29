@@ -25,6 +25,7 @@ import (
 type voicePipeline struct {
 	conn          *websocket.Conn
 	writeMu       sync.Mutex
+	checks        sync.Map // one in-flight check per provider on this connection
 	vadConfig     config.VADConfig
 	segmenter     *audio.Segmenter
 	decoder       *audio.OpusDecoder
@@ -153,18 +154,19 @@ func (v *voicePipeline) disconnect() {
 	}
 }
 
-func (v *voicePipeline) chat(text string) bool {
+func (v *voicePipeline) chat(text string, textOnly bool) bool {
 	in := v.acceptInput()
 	if in == nil {
 		return false
 	}
+	in.textOnly = textOnly
 	in.finish(func() { v.publish(in, FrameChatAccepted, text, nil) })
 	return true
 }
 
 func (v *voicePipeline) publish(in *input, kind FrameType, text string, err error) {
 	if err != nil {
-		v.fail(in.lifetime, in.sessionID, err)
+		v.providerFailure(in.lifetime, in.sessionID, "asr", err)
 		return
 	}
 	conv, err := v.commit(in.lifetime, in.sessionID, "user", text)
@@ -202,7 +204,7 @@ func (v *voicePipeline) respond(in *input, conv session.Context) {
 		return v.writeEnv(ctx, Envelope{Type: FrameLLMDelta, Data: TurnTextData{SessionID: in.sessionID, Text: delta}})
 	})
 	if err != nil {
-		v.fail(ctx, in.sessionID, err)
+		v.providerFailure(ctx, in.sessionID, "llm", err)
 		return
 	}
 	_, err = v.commit(ctx, in.sessionID, "assistant", response.String())
@@ -214,15 +216,18 @@ func (v *voicePipeline) respond(in *input, conv session.Context) {
 		return
 	}
 
+	if in.textOnly {
+		return
+	}
 	if streamer, ok := v.tts.(model.StreamingTTS); ok {
 		if err := v.streamTTS(ctx, streamer, response.String()); err != nil {
-			v.fail(ctx, in.sessionID, err)
+			v.providerFailure(ctx, in.sessionID, "tts", err)
 		}
 		return
 	}
 	audioData, err := v.tts.Synthesize(ctx, response.String())
 	if err != nil {
-		v.fail(ctx, in.sessionID, err)
+		v.providerFailure(ctx, in.sessionID, "tts", err)
 		return
 	}
 	if ctx.Err() != nil {
@@ -319,6 +324,12 @@ func (v *voicePipeline) streamTTS(ctx context.Context, streamer model.StreamingT
 
 func (v *voicePipeline) fail(ctx context.Context, id string, err error) {
 	_ = v.writeEnv(ctx, Envelope{Type: FrameError, Data: ErrorPayload{SessionID: id, Message: err.Error()}})
+}
+
+// Never forward SDK errors verbatim. Explicitly invalidate a successful
+// preflight if the selected service fails during a real turn.
+func (v *voicePipeline) providerFailure(ctx context.Context, id, kind string, err error) {
+	_ = v.writeEnv(ctx, Envelope{Type: FrameError, Data: ErrorPayload{SessionID: id, Kind: kind, Message: model.FailureMessage(err)}})
 }
 
 func (v *voicePipeline) writeEnv(ctx context.Context, env Envelope) error {

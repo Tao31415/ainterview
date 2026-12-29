@@ -2,14 +2,21 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 
 	"github.com/Tao31415/ainterview/core/internal/config"
 	"github.com/Tao31415/ainterview/core/internal/session"
@@ -111,5 +118,293 @@ func TestFirstRunEditableLists(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type checkEvent struct {
+	Type string `json:"type"`
+	Data struct {
+		Kind    string `json:"kind"`
+		OK      bool   `json:"ok"`
+		Message string `json:"message"`
+		Text    string `json:"text"`
+		ID      string `json:"session_id"`
+		Status  string `json:"status"`
+	} `json:"data"`
+}
+
+func connectCore(t *testing.T, base string) (func(string, any), func(string) checkEvent, func()) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(cancel)
+	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(base, "http")+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.CloseNow() })
+	send := func(kind string, data any) {
+		t.Helper()
+		if err := wsjson.Write(ctx, c, map[string]any{"type": kind, "data": data}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(want string) checkEvent {
+		t.Helper()
+		var ev checkEvent
+		typ, data, err := c.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(data, []byte("private-marker")) {
+			t.Fatal("WebSocket exposed a credential")
+		}
+		if typ != websocket.MessageText || json.Unmarshal(data, &ev) != nil || ev.Type != want {
+			t.Fatalf("got %q, want %s", ev.Type, want)
+		}
+		return ev
+	}
+	read("hello")
+	if data := read("session.snapshot").Data; data.Status != "idle" || data.ID != "" {
+		t.Fatal("checks created a session")
+	}
+	return send, read, func() { c.CloseNow() }
+}
+
+func TestProviderChecksAndTextPractice(t *testing.T) {
+	var fail atomic.Bool
+	var synthesis atomic.Int32
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/audio/speech" {
+			synthesis.Add(1)
+		}
+		if fail.Load() {
+			http.Error(w, "private-marker", 401)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/chat/completions":
+			body, _ := io.ReadAll(r.Body)
+			reply := "follow-up"
+			if bytes.Contains(body, []byte("evaluator")) {
+				reply = `{"overall":91,"dimensions":[]}`
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\ndata: [DONE]\n\n", reply)
+		case "/v1/audio/transcriptions":
+			f, _, err := r.FormFile("file")
+			if err != nil {
+				t.Error("missing sample")
+				w.WriteHeader(400)
+				return
+			}
+			defer f.Close()
+			wav, _ := io.ReadAll(f)
+			if len(wav) <= 44 || string(wav[:4]) != "RIFF" || !bytes.Equal(wav[44:], make([]byte, len(wav)-44)) {
+				t.Error("expected synthetic silence")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"text":""}`)
+		case "/v1/audio/speech":
+			w.Header().Set("Content-Type", "audio/pcm")
+			w.Write([]byte{1, 2, 3, 4})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer mock.Close()
+	path := t.TempDir() + "/config.yaml"
+	base := serveCore(t, path)
+	cfg := config.Config{}
+	cfg.LLM.Model = "local"
+	cfg.LLM.BaseURL = mock.URL + "/v1"
+	cfg.ASR.BaseURL = cfg.LLM.BaseURL
+	cfg.TTS.BaseURL = cfg.LLM.BaseURL
+	cfg.LLM.APIKey = "private-marker"
+	request(t, "PUT", base+"/config", cfg, 200)
+	send, read, _ := connectCore(t, base)
+	for _, kind := range []string{"asr", "llm", "tts"} {
+		for _, shouldFail := range []bool{true, false} {
+			fail.Store(shouldFail)
+			send("provider.check", map[string]string{"kind": kind})
+			got := read("provider.result").Data
+			if got.Kind != kind || got.OK == shouldFail || (shouldFail && got.Message == "") {
+				t.Fatalf("%s check failed to report status", kind)
+			}
+		}
+	}
+	if got := request(t, "GET", base+"/sessions", nil, 200); strings.TrimSpace(string(got)) != "[]" {
+		t.Fatal("checks wrote history")
+	}
+	bad := cfg
+	bad.LLM.Provider = "private-marker"
+	request(t, "PUT", base+"/config", bad, 400)
+	bad = cfg
+	bad.LLM.BaseURL = "invalid-url"
+	request(t, "PUT", base+"/config", bad, 400)
+	bad.LLM.BaseURL = "http://127.0.0.1:65536/v1"
+	request(t, "PUT", base+"/config", bad, 400)
+	bad = cfg
+	bad.ASR.BaseURL = "https://example.invalid/?key=private-marker"
+	request(t, "PUT", base+"/config", bad, 400)
+	if !bytes.Contains(request(t, "GET", base+"/config", nil, 200), []byte(mock.URL)) {
+		t.Fatal("previous config lost")
+	}
+	// A new connection uses the runtime left in place by the failed saves.
+	send, read, _ = connectCore(t, base)
+	send("session.start", nil)
+	id := read("session.status").Data.ID
+	send("chat.send", map[string]any{"text": "my answer", "text_only": true})
+	read("chat.accepted")
+	if read("llm.delta").Data.Text != "follow-up" {
+		t.Fatal("no follow-up")
+	}
+	read("llm.done")
+	send("session.end", nil)
+	read("session.idle")
+	read("score.result")
+	if synthesis.Load() != 2 {
+		t.Fatal("text-only exercise called TTS")
+	}
+	var detail sessionDetailResponse
+	if err := json.Unmarshal(request(t, "GET", base+"/sessions/"+id, nil, 200), &detail); err != nil || len(detail.Messages) != 2 || detail.Messages[0].Text != "my answer" || detail.Messages[1].Text != "follow-up" {
+		t.Fatal("unexpected practice history")
+	}
+}
+
+func TestProviderChecksValidateAudioResponses(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, provider, contentType, body string
+		ok                                      bool
+	}{
+		{"missing alternatives", "asr", "deepgram", "application/json", `{"results":{"channels":[{}]}}`, false},
+		{"missing transcript", "asr", "deepgram", "application/json", `{"results":{"channels":[{"alternatives":[{}]}]}}`, false},
+		{"silence", "asr", "deepgram", "application/json", `{"results":{"channels":[{"alternatives":[{"transcript":""}]}]}}`, true},
+		{"compressed audio", "tts", "openai", "audio/mpeg", "ID3abc", false},
+		{"container audio", "tts", "elevenlabs", "audio/wav", "RIFFabcdWAVE", false},
+		{"raw audio", "tts", "openai", "application/octet-stream", "\x00\x01", true},
+		{"raw audio with parameters", "tts", "elevenlabs", "audio/pcm; rate=24000", "\x00\x01", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				io.WriteString(w, tc.body)
+			}))
+			defer mock.Close()
+			base := serveCore(t, t.TempDir()+"/config.yaml")
+			cfg := config.Config{}
+			if tc.kind == "asr" {
+				cfg.ASR = config.ASRConfig{Provider: tc.provider, BaseURL: mock.URL}
+			} else {
+				cfg.TTS = config.TTSConfig{Provider: tc.provider, BaseURL: mock.URL, Voice: "example"}
+			}
+			request(t, "PUT", base+"/config", cfg, 200)
+			send, read, _ := connectCore(t, base)
+			send("provider.check", map[string]string{"kind": tc.kind})
+			got := read("provider.result").Data
+			if got.Kind != tc.kind || got.OK != tc.ok || (!got.OK && got.Message == "") {
+				t.Fatalf("%s check reported ok=%t, want %t with guidance on failure", tc.kind, got.OK, tc.ok)
+			}
+		})
+	}
+}
+
+func TestProviderChecksRejectUnconfiguredAndMalformedResponses(t *testing.T) {
+	base := serveCore(t, t.TempDir()+"/config.yaml")
+	send, read, _ := connectCore(t, base)
+	checkFailures := func() {
+		t.Helper()
+		for _, kind := range []string{"asr", "llm", "tts"} {
+			send("provider.check", map[string]string{"kind": kind})
+			result := read("provider.result").Data
+			if result.Kind != kind || result.OK || result.Message == "" {
+				t.Errorf("false positive for %s", kind)
+			}
+		}
+	}
+	checkFailures()
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/chat/completions" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"error":"private-marker"}`)
+	}))
+	defer mock.Close()
+	cfg := config.Config{}
+	cfg.LLM.Model = "test"
+	cfg.LLM.BaseURL = mock.URL + "/v1"
+	cfg.ASR.BaseURL = cfg.LLM.BaseURL
+	cfg.TTS.BaseURL = cfg.LLM.BaseURL
+	request(t, "PUT", base+"/config", cfg, 200)
+	send, read, _ = connectCore(t, base)
+	checkFailures()
+	// Test the same response handling with the native adapters.
+	cfg.LLM.Provider = "anthropic"
+	cfg.ASR.Provider = "deepgram"
+	cfg.TTS.Provider = "elevenlabs"
+	cfg.TTS.Voice = "voice"
+	request(t, "PUT", base+"/config", cfg, 200)
+	send, read, _ = connectCore(t, base)
+	checkFailures()
+}
+
+func TestProviderCheckIsIndependentAndCancelledOnDisconnect(t *testing.T) {
+	entered := make(chan struct{}, 2)
+	cancelled := make(chan struct{}, 2)
+	var calls atomic.Int32
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if r.URL.Path == "/v1/audio/speech" {
+			calls.Add(1)
+			entered <- struct{}{}
+			select {
+			case <-r.Context().Done():
+				cancelled <- struct{}{}
+			case <-time.After(5 * time.Second):
+				t.Error("check did not stop on disconnect")
+			}
+			return
+		}
+		http.Error(w, "private-marker", 403)
+	}))
+	defer mock.Close()
+	base := serveCore(t, t.TempDir()+"/config.yaml")
+	cfg := config.Config{}
+	cfg.LLM.Model = "test"
+	cfg.LLM.BaseURL = mock.URL + "/v1"
+	cfg.TTS.BaseURL = cfg.LLM.BaseURL
+	request(t, "PUT", base+"/config", cfg, 200)
+	send, read, closeSocket := connectCore(t, base)
+	send("provider.check", map[string]string{"kind": "tts"})
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("synthesis check not started")
+	}
+	send("provider.check", map[string]string{"kind": "tts"})
+	send("provider.check", map[string]string{"kind": "llm"})
+	if got := read("provider.result").Data; got.Kind != "llm" || got.OK || !strings.Contains(got.Message, "认证") {
+		t.Fatal("concurrent check lost its error")
+	}
+	send("session.start", nil)
+	read("session.status")
+	send("chat.send", map[string]any{"text": "hello", "text_only": true})
+	read("chat.accepted")
+	if got := read("error").Data; got.Kind != "llm" || !strings.Contains(got.Message, "认证") {
+		t.Fatal("missing safe error on actual request")
+	}
+	send("session.end", nil)
+	read("session.idle")
+	read("error") // scoring also failed
+	closeSocket()
+	select {
+	case <-cancelled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("check survived disconnect")
+	}
+	if calls.Load() != 1 {
+		t.Fatal("duplicate check reached provider")
 	}
 }

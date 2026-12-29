@@ -106,7 +106,8 @@ func TestElevenLabsValidationAndError(t *testing.T) {
 
 	t.Run("callback error", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = fmt.Fprint(w, "audio")
+			w.Header().Set("Content-Type", "audio/pcm")
+			_, _ = w.Write([]byte{1, 2})
 		}))
 		defer server.Close()
 		client, err := NewElevenLabsTTS(config.TTSConfig{BaseURL: server.URL, Voice: "v", SampleRate: 24000})
