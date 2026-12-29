@@ -3,12 +3,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { type AudioPipe, createAudioPipe, preferredAudioFormat } from "./audio";
 import {
   type Envelope,
+  type Finalization,
   type SessionSnapshotData,
   type SessionStatusData,
   useTransport,
 } from "./transport";
 
 import { ConfigPanel } from "./ConfigPanel";
+import { FinalizationNotice } from "./FinalizationNotice";
 import { Readiness, deviceError, useReadiness } from "./Readiness";
 
 interface Turn {
@@ -44,6 +46,7 @@ interface SessionMessage {
 }
 
 interface SessionDetail {
+  finalization?: Finalization;
   session_id: string;
   messages: SessionMessage[];
   score: ScoreResult | null;
@@ -101,6 +104,8 @@ export default function App() {
   const [scoring, setScoring] = useState(false);
   const [scoreError, setScoreError] = useState<string | null>(null);
   const [hasEndedSession, setHasEndedSession] = useState(false);
+  const [finalization, setFinalization] = useState<Finalization>();
+  const endingRef = useRef("");
   const [sessionStatus, setSessionStatus] = useState("idle");
   const [selectedId, setSelectedId] = useState("");
   const historyQuery = useQuery({
@@ -173,7 +178,14 @@ export default function App() {
     if (!activeRef.current) return;
     activeRef.current = false;
     stopAudio();
-    send({ type: "session.end" });
+    endingRef.current = sessionRef.current;
+    setSessionStatus("finalizing");
+    setMessage("");
+    requestEnd();
+  }
+
+  function requestEnd() {
+    send({ type: "session.end", data: { session_id: sessionRef.current } });
   }
 
   function beginScoring() {
@@ -184,7 +196,7 @@ export default function App() {
   }
 
   function rerunScore() {
-    if (status !== "open" || scoring || activeRef.current) return;
+    if (status !== "open" || scoring || activeRef.current || noAnswers) return;
     beginScoring();
     send({ type: "score.rerun" });
   }
@@ -206,13 +218,15 @@ export default function App() {
       setMessage("");
       setSelectedId("");
     }
+    endingRef.current = data.status === "finalizing" ? data.session_id : "";
+    setFinalization(data.finalization);
     sessionRef.current = data.session_id;
     activeRef.current = active;
     controlRef.current = isControl;
     setControl(isControl);
     setSessionStatus(data.status);
     setTranscript(messages);
-    const ended = data.status !== "active" && data.session_id !== "";
+    const ended = data.status === "idle" && data.session_id !== "";
     setHasEndedSession(ended);
     scoringRef.current = false;
     setScoring(false);
@@ -255,6 +269,8 @@ export default function App() {
     }
     if (env.type === "session.status") {
       const data = env.data as SessionStatusData;
+      if (data.status === "active" && data.session_id === endingRef.current)
+        return;
       if (data.session_id !== sessionRef.current) {
         restoreSession(data, [], data.control);
         setEvents([env]);
@@ -264,6 +280,7 @@ export default function App() {
         controlRef.current = data.control;
         setControl(data.control);
         setSessionStatus(data.status);
+        setFinalization(data.finalization);
         if (!active) {
           stopAudio();
           setAudioError(null);
@@ -278,7 +295,7 @@ export default function App() {
           session_id?: string;
           text?: string;
           message?: string;
-          kind?: "llm" | "tts" | "asr";
+          kind?: "llm" | "tts" | "asr" | "readonly";
         }
       | undefined;
     if (env.type === "score.result") {
@@ -298,6 +315,7 @@ export default function App() {
         break;
       }
       case "llm.delta": {
+        if (!activeRef.current) break;
         const text = data?.text ?? "";
         const id = ++turnIdRef.current;
         setTranscript((prev) => {
@@ -312,16 +330,34 @@ export default function App() {
       case "barge-in":
         audioPipeRef.current?.stopPlayback();
         break;
-      case "session.idle":
+      case "session.idle": {
+        const idle = env.data as SessionSnapshotData & { scoring: boolean };
+        endingRef.current = "";
+        setFinalization(idle.finalization);
+        if (idle.messages) {
+          setTranscript(
+            idle.messages.map(({ role, text }) => ({
+              id: ++turnIdRef.current,
+              role,
+              text,
+            })),
+          );
+        }
         activeRef.current = false;
         controlRef.current = false;
         setControl(false);
         stopAudio();
         setSessionStatus("idle");
         setHasEndedSession(true);
-        beginScoring();
+        if (idle.scoring) beginScoring();
+        else {
+          scoringRef.current = false;
+          setScoring(false);
+          setScore(null);
+        }
         void historyQuery.refetch();
         break;
+      }
       case "score.result":
         scoreRequest.current++;
         setScore(env.data as ScoreResult);
@@ -339,6 +375,8 @@ export default function App() {
             state: "failed",
             message: data.message,
           });
+        } else if (data?.kind === "readonly") {
+          setAudioError(data.message ?? "当前页面不可操作。");
         } else if (scoringRef.current) {
           setScoreError(data?.message ?? "评分失败");
           scoringRef.current = false;
@@ -350,10 +388,15 @@ export default function App() {
     }
   }
 
+  const noAnswers =
+    hasEndedSession &&
+    !transcript.some((turn) => turn.role === "user" && turn.text.trim());
   const connected = status === "open";
   const active = connected && sessionStatus === "active" && control;
   const occupied = connected && sessionStatus === "active" && !control;
-  const canStart = connected && health.isSuccess && readiness.textReady;
+  const finalizing = sessionStatus === "finalizing";
+  const canStart =
+    !finalizing && connected && health.isSuccess && readiness.textReady;
 
   return (
     <main className="container">
@@ -378,7 +421,11 @@ export default function App() {
           </span>
         </div>
       </header>
-      <div className={active || canStart ? "workspace ready" : "workspace"}>
+      <div
+        className={
+          active || canStart || finalizing ? "workspace ready" : "workspace"
+        }
+      >
         <div className="practice">
           <Readiness
             readiness={readiness}
@@ -396,24 +443,35 @@ export default function App() {
                   ? control
                     ? "进行中 · 控制页"
                     : "进行中 · 只读"
-                  : "空闲"}
+                  : finalizing
+                    ? "收尾中"
+                    : "空闲"}
               </span>
             </div>
             <p className="hint" aria-live="polite">
               {!connected || !health.isSuccess
                 ? "等待连接 Core…"
-                : occupied
-                  ? "已有控制页正在进行会话，当前页面仅可查看历史；控制页断开后可再次点击「开始会话」继续本场。"
-                  : active
-                    ? micOn
-                      ? "麦克风已开启，可随时打断面试官。"
-                      : "可以输入文字，关闭麦克风时仅接收文字回复。"
-                    : !readiness.textReady
-                      ? "先配置并检查对话生成，再开始会话。"
-                      : readiness.voiceReady
-                        ? "语音与文字均可使用，开始后可开启麦克风。"
-                        : "可以开始文字练习，语音还需完成其余检查。"}
+                : finalizing
+                  ? "已停止录音和播报，收尾完成后即可开始下一场。"
+                  : occupied
+                    ? "已有控制页正在进行会话，当前页面仅可查看历史；控制页断开后可再次点击「开始会话」继续本场。"
+                    : active
+                      ? micOn
+                        ? "麦克风已开启，可随时打断面试官。"
+                        : "可以输入文字，关闭麦克风时仅接收文字回复。"
+                      : !readiness.textReady
+                        ? "先配置并检查对话生成，再开始会话。"
+                        : readiness.voiceReady
+                          ? "语音与文字均可使用，开始后可开启麦克风。"
+                          : "可以开始文字练习，语音还需完成其余检查。"}
             </p>
+            <div aria-live="polite">
+              <FinalizationNotice
+                info={finalization}
+                waiting={finalizing}
+                retry={connected ? requestEnd : undefined}
+              />
+            </div>
             <div className="actions">
               <button
                 type="button"
@@ -483,7 +541,9 @@ export default function App() {
               ) : score === undefined ? (
                 <p>评分加载中…</p>
               ) : score === null ? (
-                <p data-testid="score-empty">暂无评分</p>
+                <p data-testid="score-empty">
+                  {noAnswers ? "没有有效回答，无需评分。" : "暂无评分"}
+                </p>
               ) : (
                 <>
                   <p className="score-overall" data-testid="score-overall">
@@ -506,7 +566,9 @@ export default function App() {
               <button
                 type="button"
                 onClick={rerunScore}
-                disabled={status !== "open" || scoring || !hasEndedSession}
+                disabled={
+                  status !== "open" || scoring || !hasEndedSession || noAnswers
+                }
               >
                 重新评分
               </button>
@@ -538,6 +600,7 @@ export default function App() {
               {selectedSession ? (
                 <div className="history-detail" data-testid="history-detail">
                   <h4>历史会话 {selectedSession.session_id}</h4>
+                  <FinalizationNotice info={selectedSession.finalization} />
                   {selectedSession.score ? (
                     <>
                       <p>总分：{selectedSession.score.overall.toFixed(1)}</p>
