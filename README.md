@@ -7,7 +7,9 @@
 - **Core 进程**（`core/`，Golang）：常驻服务端，承载音频管线、模型路由、会话状态与数据持久化。
 - **UI 进程**（`ui/`，React + Vite + TanStack + Biome）：浏览器 Web 应用，负责与用户交互，通过 WebSocket 双工通道与 Core 通信。
 
-设计决策与领域术语见 `docs/adr/` 与 `GLOSSARY.md`。Provider 适配层设计见 ADR 0024；实现规格见 GitHub issue #1。
+首版实现见 [GitHub Issue #1](https://github.com/Tao31415/ainterview/issues/1) 和[首版核对记录](docs/roadmap-baseline.md)。后续阶段的优先级见[开发路线图](docs/roadmap.md)，用户故事、切片与验收条件见 [M1–M6 实现规格](docs/roadmap-spec.md)（[Issue #24](https://github.com/Tao31415/ainterview/issues/24)）。
+
+另见[领域术语](GLOSSARY.md)、[架构决策](docs/adr/)与 [Provider 适配层设计](docs/adr/0024-provider-adapters.md)。
 
 ## 运行
 
@@ -46,7 +48,7 @@ UI 的配置面板可编辑以上全部模型段与面试约束：API Key 留空
 
 ### 评分
 
-会话结束（`session.end`）后 Core 异步评分并写回 SQLite，通过 WebSocket `score.result` 推送；`GET /score` 返回最近一场已结束会话的最新评分（无评分返回 404）。UI 展示总分与各维度分，并可通过 `score.rerun` 重评最近一场已结束会话（使用 Core 启动时加载的模型与 rubric）。
+首版在会话结束（`session.end`）后异步评分并写回 SQLite，通过 WebSocket `score.result` 推送。`GET /score` 返回最近写入的评分（无评分返回 404），异步完成顺序可能与会话结束顺序不同。UI 展示总分与各维度分。`score.rerun` 重评最近结束的一场，使用当前连接对应的评分模型与评分维度，成功后替换该场旧分数。
 
 历史会话：`GET /sessions` 返回已结束会话列表及最新评分摘要，`GET /sessions/{id}` 返回对应完整转录与评分；UI 可点击历史会话查看详情。
 
