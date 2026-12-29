@@ -1,38 +1,262 @@
-body {
+:root {
+  color: #182e36;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui,
+    sans-serif;
+  background: #f3f6f7;
+  line-height: 1.55;
+  --brand: #08695f;
+  --border: #dbe3e6;
+  --muted: #526671;
+}
+
+body,
+h1,
+h2,
+p {
   margin: 0;
-  font-family: system-ui, -apple-system, sans-serif;
-  color: #1f2937;
 }
-
-.container {
-  max-width: 640px;
-  margin: 4rem auto;
-  padding: 0 1rem;
+h1,
+h2,
+h3,
+h4,
+strong,
+summary {
+  font-weight: 600;
 }
-
-pre {
-  background: #f3f4f6;
-  padding: 0.75rem 1rem;
-  border-radius: 0.5rem;
+h1 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 24px;
 }
-
-button {
-  margin-right: 0.5rem;
-  padding: 0.35rem 0.75rem;
-  border: 1px solid #d1d5db;
-  border-radius: 0.375rem;
-  background: #fff;
-  cursor: pointer;
+h2 {
+  font-size: 19px;
 }
-
+h3,
+h4 {
+  font-size: 15px;
+  margin: 16px 0 8px;
+}
+button,
 input,
 textarea {
-  margin: 0.25rem 0 0.75rem;
-  padding: 0.35rem 0.5rem;
-  border: 1px solid #d1d5db;
-  border-radius: 0.375rem;
+  font: inherit;
+  font-size: 14px;
+  color: inherit;
+}
+button {
+  padding: 7px 14px;
+  border: 1px solid #c8d5d9;
+  background: #fff;
+  border-radius: 8px;
+  font-weight: 500;
+  cursor: pointer;
+}
+button:enabled:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+  background: #eff9f7;
+}
+button.primary {
+  background: var(--brand);
+  color: #fff;
+  border-color: var(--brand);
+}
+button.primary:enabled:hover {
+  background: #05534b;
+  color: #fff;
+}
+button:disabled {
+  cursor: not-allowed;
+  background: #f2f5f6;
+  color: #798891;
+  border-color: var(--border);
+}
+:focus-visible {
+  outline: 3px solid #11998a;
+  outline-offset: 2px;
+}
+input,
+textarea {
+  display: block;
   width: 100%;
+  min-width: 0;
   box-sizing: border-box;
+  margin: 5px 0 12px;
+  padding: 8px 10px;
+  border: 1px solid #c8d5d9;
+  border-radius: 7px;
+  background: #fbfcfc;
+}
+textarea {
+  resize: vertical;
+}
+input::placeholder,
+textarea::placeholder {
+  color: #657982;
+}
+pre {
+  white-space: pre-wrap;
+  font-size: 12px;
+  max-height: 350px;
+  overflow: auto;
+}
+.container {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 28px 28px 48px;
+  overflow-wrap: anywhere;
+}
+.masthead,
+.connection,
+.actions,
+.section-heading,
+.chat-entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.masthead,
+.section-heading {
+  justify-content: space-between;
+}
+.masthead {
+  margin-bottom: 22px;
+}
+.connection {
+  font-size: 13px;
+  color: var(--muted);
+  gap: 16px;
+}
+.connection span + span {
+  border-left: 1px solid #b9c9cf;
+  padding-left: 16px;
+}
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(360px, 1fr);
+  align-items: start;
+  gap: 20px;
+}
+.practice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+}
+.panel {
+  background: #fff;
+  border: 1px solid var(--border);
+  box-shadow: 0 2px 4px #1b3c4305;
+  border-radius: 16px;
+  padding: 22px 24px;
+}
+.hint {
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.note {
+  margin-top: 14px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.error {
+  color: #a43925;
+  font-size: 14px;
+  margin-top: 8px;
+}
+.check-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  align-items: center;
+  padding: 9px 0;
+  border-bottom: 1px solid #e8eef0;
+  font-size: 15px;
+}
+.check-row:first-of-type {
+  margin-top: 12px;
+}
+.check-row button {
+  padding: 5px 14px;
+  font-size: 13px;
+}
+.check-row .error {
+  grid-column: 1 / -1;
+  margin: 4px 0;
+}
+.check-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.check-state::before {
+  content: "";
+  display: inline-block;
+  height: 7px;
+  width: 7px;
+  border-radius: 50%;
+  background: #9cabb1;
+}
+.check-state[data-state="ready"] {
+  color: #076b55;
+}
+.check-state[data-state="failed"] {
+  color: #ac391f;
+}
+.check-state[data-state="checking"] {
+  color: #80510a;
+}
+.check-state[data-state]::before {
+  background: currentColor;
+}
+.actions {
+  flex-wrap: wrap;
+  margin-top: 15px;
+}
+.chat-entry {
+  margin-top: 14px;
+}
+.chat-entry input {
+  margin: 0;
+  flex: 1;
+}
+.config {
+  font-size: 14px;
+}
+.config label {
+  color: #344c54;
+  font-size: 13px;
+}
+.config input,
+.config textarea {
+  color: #182e36;
+}
+.config-actions {
+  margin: 14px 0 18px;
+}
+summary {
+  font-size: 15px;
+  cursor: pointer;
+}
+summary::marker {
+  color: var(--brand);
+}
+.config details {
+  border-top: 1px solid var(--border);
+}
+.config summary {
+  padding: 14px 0;
+}
+.config details[open] {
+  padding-bottom: 6px;
+}
+.config h4 {
+  font-size: 14px;
+}
+.score > p {
+  margin: 12px 0;
 }
 
 .transcript {
@@ -60,43 +284,6 @@ textarea {
 
 .turn-assistant .turn-role {
   color: #059669;
-}
-
-.config {
-  background: #f9fafb;
-  border: 1px solid #e5e7eb;
-  border-radius: 0.5rem;
-  padding: 0.75rem 1rem;
-}
-
-.config label {
-  display: block;
-  font-size: 0.85rem;
-  color: #374151;
-}
-
-.rubric-row {
-  display: flex;
-  gap: 0.75rem;
-  padding: 0.25rem 0;
-  border-bottom: 1px solid #e5e7eb;
-}
-
-.note {
-  font-size: 0.8rem;
-  color: #6b7280;
-}
-
-.error {
-  font-size: 0.85rem;
-  color: #b91c1c;
-}
-
-.score {
-  background: #f9fafb;
-  border: 1px solid #e5e7eb;
-  border-radius: 0.5rem;
-  padding: 0.75rem 1rem;
 }
 
 .score-overall {
@@ -150,8 +337,59 @@ textarea {
   margin: 0;
 }
 
-.config-actions {
-  margin-top: 1rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid #e5e7eb;
+.rubric-edit-row input:nth-child(2) {
+  width: 65px;
+  flex: none;
+}
+.rubric-edit-row button {
+  flex: none;
+  padding: 7px;
+}
+@media (max-width: 850px) {
+  .container {
+    max-width: 620px;
+    padding: 20px 15px;
+  }
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .practice {
+    display: contents;
+  }
+  .checks {
+    order: -2;
+  }
+  .ready .practice > section:nth-child(2) {
+    order: -1;
+  }
+  .settings {
+    order: -1;
+  }
+  .masthead {
+    align-items: start;
+    flex-direction: column;
+    margin-bottom: 15px;
+  }
+  .panel {
+    padding: 18px 16px;
+  }
+  .connection {
+    flex-wrap: wrap;
+    font-size: 12px;
+    gap: 8px;
+  }
+  .connection span + span {
+    padding-left: 8px;
+  }
+  .actions {
+    gap: 6px;
+  }
+  .actions button {
+    padding: 8px;
+  }
+  .rubric-edit-row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+  }
 }

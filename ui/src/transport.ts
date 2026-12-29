@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { preferredAudioFormat } from "./audio";
 
 export type FrameType =
+  | "provider.check"
+  | "provider.result"
   | "session.start"
   | "session.end"
   | "chat.send"
@@ -122,7 +124,8 @@ export function useTransport(handlers: TransportHandlers) {
       });
     }
 
-    connect();
+    // React StrictMode disposes the first effect before this microtask.
+    queueMicrotask(connect);
 
     return () => {
       disposed = true;
