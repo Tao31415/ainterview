@@ -80,6 +80,7 @@ func newVoicePipeline(
 // exactly one session, even when the WebSocket is reused.
 func (v *voicePipeline) resetInput() error {
 	v.partial = nil
+	v.readOnlyWarned = false
 	v.segmenter = audio.NewSegmenter(v.vadConfig)
 	if v.pcmMode {
 		v.pcmUplink = audio.NewStreamResampler(audio.OpusSampleRate, v.sampleRate)
@@ -139,24 +140,28 @@ func (v *voicePipeline) feed(ctx context.Context, frame []byte) {
 	onset, utterance := v.segmenter.Append(pcm)
 	if onset {
 		if v.partial == nil {
-			v.partial = v.acceptInput()
+			v.partial = v.acceptInput(FrameAsrResult)
 		}
 		if v.partial != nil {
 			_ = v.writeEnv(v.partial.lifetime, Envelope{Type: FrameBargeIn, Data: SessionRef{SessionID: v.partial.sessionID}})
 		}
 	}
 	if len(utterance) > 0 && v.partial != nil {
-		in := v.partial
-		v.partial = nil
-		go func() {
-			text, err := v.asr.Transcribe(in.lifetime, audio.EncodeWAV(utterance, v.sampleRate))
-			in.finish(func() { v.publish(in, FrameAsrResult, text, err) })
-		}()
+		v.transcribe(utterance)
 	}
 }
 
-func (v *voicePipeline) acceptInput() *input {
-	in := v.accept(v.sessionID)
+func (v *voicePipeline) transcribe(utterance []byte) {
+	in := v.partial
+	v.partial = nil
+	go func() {
+		text, err := v.asr.Transcribe(in.lifetime, audio.EncodeWAV(utterance, v.sampleRate))
+		v.resolve(in, text, err)
+	}()
+}
+
+func (v *voicePipeline) acceptInput(kind FrameType) *input {
+	in := v.accept(v, kind)
 	if in != nil {
 		v.respCancel = in.cancelReply
 	}
@@ -169,17 +174,17 @@ func (v *voicePipeline) disconnect() {
 	}
 	if v.partial != nil {
 		// No more microphone frames can complete this reservation.
-		v.partial.finish(nil)
+		v.resolve(v.partial, "", context.Canceled)
 	}
 }
 
 func (v *voicePipeline) chat(text string, textOnly bool) bool {
-	in := v.acceptInput()
+	in := v.acceptInput(FrameChatAccepted)
 	if in == nil {
 		return false
 	}
 	in.textOnly = textOnly
-	in.finish(func() { v.publish(in, FrameChatAccepted, text, nil) })
+	v.resolve(in, text, nil)
 	return true
 }
 

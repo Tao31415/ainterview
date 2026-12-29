@@ -346,9 +346,10 @@ type sessionMessageResponse struct {
 }
 
 type sessionDetailResponse struct {
-	SessionID string                   `json:"session_id"`
-	Messages  []sessionMessageResponse `json:"messages"`
-	Score     *scoreResponse           `json:"score"`
+	Finalization *storage.Finalization    `json:"finalization,omitempty"`
+	SessionID    string                   `json:"session_id"`
+	Messages     []sessionMessageResponse `json:"messages"`
+	Score        *scoreResponse           `json:"score"`
 }
 
 // sessionsHandler lists ended sessions with their latest score summary.
@@ -410,11 +411,17 @@ func sessionDetailHandler(store *storage.Store) http.HandlerFunc {
 			resp := toScoreResponse(sc)
 			score = &resp
 		}
+		finalization, err := store.Finalization(id)
+		if err != nil {
+			http.Error(w, "cannot read finalization", http.StatusInternalServerError)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(sessionDetailResponse{
-			SessionID: id,
-			Messages:  messages,
-			Score:     score,
+			Finalization: finalization,
+			SessionID:    id,
+			Messages:     messages,
+			Score:        score,
 		})
 	}
 }

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"sync"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -24,23 +24,25 @@ var nextOwnerID atomic.Uint64
 
 // Server handles WebSocket connections on the duplex channel.
 type Server struct {
-	providers *model.Providers
+	// FinalizationTimeout bounds the wait for speech after the first end.
+	FinalizationTimeout time.Duration
+	providers           *model.Providers
 	*Conversation
 	constraint    interview.Constraint
 	scorer        *analysis.Scorer
 	vadConfig     config.VADConfig
 	ttsSampleRate int
-	clientsMu     sync.Mutex
-	clients       map[string]*voicePipeline
 }
 
 // NewServer creates a transport server.
 func NewServer(providers *model.Providers, conversation *Conversation, constraint interview.Constraint, scorer *analysis.Scorer, vadCfg config.VADConfig, ttsSampleRate int) *Server {
-	return &Server{
-		providers: providers, Conversation: conversation, constraint: constraint,
+	s := &Server{
+		FinalizationTimeout: 5 * time.Second,
+		providers:           providers, Conversation: conversation, constraint: constraint,
 		scorer: scorer, vadConfig: vadCfg, ttsSampleRate: ttsSampleRate,
-		clients: map[string]*voicePipeline{},
 	}
+	conversation.resumeOnce.Do(s.resumeFinalization)
+	return s
 }
 
 // Handle upgrades an HTTP request to a WebSocket connection and serves the
@@ -63,11 +65,6 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		log.Printf("transport: send hello: %v", err)
 		return
 	}
-	snapshot := s.snapshot(ctx, ownerID)
-	if err := writeEnvelope(ctx, conn, Envelope{Type: FrameSessionSnapshot, Data: snapshot}); err != nil {
-		log.Printf("transport: send snapshot: %v", err)
-		return
-	}
 	// Browsers without WebCodecs select the 48kHz mono S16LE PCM fallback via
 	// /ws?audio=pcm; the default remains Opus packets.
 	pcmMode := r.URL.Query().Get("audio") == "pcm"
@@ -77,16 +74,26 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.checkController(ownerID)
+	s.transitions.Lock()
+	snapshot := s.snapshot(ctx, ownerID)
+	if err := writeEnvelope(ctx, conn, Envelope{Type: FrameSessionSnapshot, Data: snapshot}); err != nil {
+		s.transitions.Unlock()
+		log.Printf("transport: send snapshot: %v", err)
+		return
+	}
 	if snapshot.Status == StatusActive && snapshot.Control {
 		v.sessionID = snapshot.SessionID
 	}
 	s.register(v)
+	s.transitions.Unlock()
 	defer s.unregister(ownerID)
 	defer v.disconnect()
 
 	for {
 		typ, data, err := conn.Read(ctx)
 		if err != nil {
+			cancel() // revoke control before logging or releasing other resources
 			log.Printf("transport: client disconnected: %v", err)
 			return
 		}
@@ -107,6 +114,31 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// A reconnect can reach the new handler before the old reader observes EOF.
+// Allow the reader to observe either a pong or a disconnect before deciding
+// ownership. A slow peer keeps control; a timeout never transfers it.
+func (s *Server) checkController(requester string) {
+	s.mu.Lock()
+	owner := s.controller
+	s.mu.Unlock()
+	if owner == nil || owner.id == requester || owner.ctx.Err() != nil {
+		return
+	}
+	s.clientsMu.Lock()
+	peer := s.clients[owner.id]
+	s.clientsMu.Unlock()
+	if peer == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(owner.ctx, 50*time.Millisecond)
+	defer cancel()
+	if err := peer.conn.Ping(ctx); err != nil {
+		// Only the owning reader can revoke control. Wait for its cancellation
+		// if the socket closed before the read loop returned.
+		<-ctx.Done()
+	}
+}
+
 func (s *Server) register(v *voicePipeline) {
 	s.clientsMu.Lock()
 	s.clients[v.ownerID] = v
@@ -122,7 +154,7 @@ func (s *Server) unregister(ownerID string) {
 // broadcast keeps non-controller pages informed of session transitions so
 // control and read-only views show the same status without granting write
 // access.
-func (s *Server) broadcast(ctx context.Context, typ FrameType, status SessionStatus, exclude string) {
+func (s *Server) broadcast(ctx context.Context, typ FrameType, status any, exclude string) {
 	s.clientsMu.Lock()
 	targets := make([]*voicePipeline, 0, len(s.clients))
 	for ownerID, v := range s.clients {
@@ -141,18 +173,42 @@ func (s *Server) broadcast(ctx context.Context, typ FrameType, status SessionSta
 // grants control when an active session has no live controller.
 func (s *Server) snapshot(ctx context.Context, ownerID string) SessionSnapshotData {
 	status, sessionID, control := s.Conversation.attach(ctx, ownerID)
-	messages := []SnapshotMessage{}
-	if sessionID != "" {
-		stored, err := s.store.Messages(sessionID)
-		if err != nil {
-			log.Printf("transport: snapshot messages: %v", err)
-		} else {
-			for _, m := range stored {
-				messages = append(messages, SnapshotMessage{Role: m.Role, Text: m.Content})
-			}
+	messages := s.messages(sessionID)
+	snapshot := SessionSnapshotData{Status: status, SessionID: sessionID, Control: control, Messages: messages}
+	if s.closing != nil {
+		snapshot.Finalization = s.closing.progress()
+	} else if status == StatusIdle && sessionID != "" {
+		snapshot.Finalization, _ = s.store.Finalization(sessionID)
+	}
+	return snapshot
+}
+
+func (s *Server) messages(sessionID string) []SnapshotMessage {
+	if sessionID == "" {
+		return []SnapshotMessage{}
+	}
+	stored, err := s.store.Messages(sessionID)
+	if err != nil {
+		log.Printf("transport: snapshot messages: %v", err)
+	}
+	return snapshotMessages(stored)
+}
+
+func snapshotMessages(stored []storage.Message) []SnapshotMessage {
+	messages := make([]SnapshotMessage, 0, len(stored))
+	for _, m := range stored {
+		messages = append(messages, SnapshotMessage{Role: m.Role, Text: m.Content})
+	}
+	return messages
+}
+
+func hasAnswer(stored []storage.Message) bool {
+	for _, m := range stored {
+		if m.Role == "user" && strings.TrimSpace(m.Content) != "" {
+			return true
 		}
 	}
-	return SessionSnapshotData{Status: status, SessionID: sessionID, Control: control, Messages: messages}
+	return false
 }
 
 // handleFrame routes a single control/event frame.
@@ -161,6 +217,13 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 	case FrameProviderCheck:
 		s.handleProviderCheck(ctx, v, env)
 	case FrameSessionStart:
+		s.checkController(v.ownerID)
+		s.transitions.Lock()
+		defer s.transitions.Unlock()
+		if s.closing != nil {
+			_ = v.writeEnv(ctx, Envelope{Type: FrameSessionStatus, Data: s.closingStatus()})
+			return
+		}
 		wasController := v.canWrite()
 		hadActive := s.Conversation.activeSessionID() != ""
 		claim, err := s.start(ctx, v.ownerID)
@@ -191,22 +254,7 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 			s.broadcast(ctx, FrameSessionStatus, SessionStatus{Status: StatusActive, SessionID: claim.SessionID}, v.ownerID)
 		}
 	case FrameSessionEnd:
-		if !v.canWrite() {
-			v.readOnlyError(ctx, "当前页面不能结束会话。")
-			return
-		}
-		id := v.sessionID
-		ended, err := s.end(v.ownerID)
-		if err != nil {
-			v.fail(ctx, id, err)
-			return
-		}
-		v.sessionID = ""
-		_ = v.writeEnv(ctx, Envelope{Type: FrameSessionIdle, Data: SessionStatus{Status: StatusIdle, SessionID: id}})
-		if ended {
-			s.broadcast(ctx, FrameSessionIdle, SessionStatus{Status: StatusIdle, SessionID: id}, v.ownerID)
-			go s.runScoring(id, v)
-		}
+		s.handleEnd(ctx, v, env)
 	case FrameScoreRerun:
 		s.handleScoreRerun(ctx, v)
 	case FrameChatSend:
@@ -244,7 +292,16 @@ func (s *Server) handleScoreRerun(ctx context.Context, v *voicePipeline) {
 		})
 		return
 	}
-	go s.runScoring(sessionID, v)
+	msgs, err := s.store.Messages(sessionID)
+	if err != nil {
+		s.reportScoreError(v, sessionID, err)
+		return
+	}
+	if !hasAnswer(msgs) {
+		_ = v.writeEnv(ctx, Envelope{Type: FrameError, Data: ErrorPayload{SessionID: sessionID, Kind: "no_answers", Message: "没有可评分的回答。"}})
+		return
+	}
+	go s.runScoring(sessionID, msgs, v)
 }
 
 // handleChat handles a chat.send text frame by driving the shared response
@@ -278,21 +335,16 @@ func toModelMessages(messages []session.Message) []model.Message {
 	return out
 }
 
-// runScoring scores a finished session asynchronously: it reads the persisted
-// transcript, scores it against the rubric, writes the result back, and pushes
+// runScoring scores a finished session asynchronously: it scores the persisted
+// transcript against the rubric, writes the result back, and pushes
 // a score.result event to the UI.
-func (s *Server) runScoring(sessionID string, v *voicePipeline) {
+func (s *Server) runScoring(sessionID string, msgs []storage.Message, v *voicePipeline) {
 	if sessionID == "" || s.scorer == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	msgs, err := s.store.Messages(sessionID)
-	if err != nil {
-		s.reportScoreError(v, sessionID, err)
-		return
-	}
 	score, err := s.scorer.Score(ctx, sessionID, msgs)
 	if err != nil {
 		s.reportScoreError(v, sessionID, err)
@@ -303,7 +355,9 @@ func (s *Server) runScoring(sessionID string, v *voicePipeline) {
 		s.reportScoreError(v, sessionID, err)
 		return
 	}
-	if v != nil {
+	if v == nil {
+		s.broadcast(context.Background(), FrameScoreResult, scoreResultData(score), "")
+	} else {
 		_ = v.writeEnv(context.Background(), Envelope{
 			Type: FrameScoreResult,
 			Data: scoreResultData(score),
@@ -315,7 +369,9 @@ func (s *Server) runScoring(sessionID string, v *voicePipeline) {
 func (s *Server) reportScoreError(v *voicePipeline, sessionID string, err error) {
 	reason := model.FailureMessage(err)
 	log.Printf("transport: scoring: %s", reason)
-	if v != nil {
+	if v == nil {
+		s.broadcast(context.Background(), FrameError, ErrorPayload{SessionID: sessionID, Message: "scoring failed: " + reason}, "")
+	} else {
 		_ = v.writeEnv(context.Background(), Envelope{
 			Type: FrameError,
 			Data: ErrorPayload{SessionID: sessionID, Message: "scoring failed: " + reason},

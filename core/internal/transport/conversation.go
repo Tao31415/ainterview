@@ -2,7 +2,9 @@ package transport
 
 import (
 	"context"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/Tao31415/ainterview/core/internal/session"
 	"github.com/Tao31415/ainterview/core/internal/storage"
@@ -28,19 +30,26 @@ type claimResult struct {
 // provider reloads. Transitions and commits share one lock, so an old result
 // cannot pass a check, get suspended, then write to a different session.
 type Conversation struct {
-	mu         sync.Mutex
-	sess       *session.Session
-	store      *storage.Store
-	lifetime   context.Context
-	cancel     context.CancelFunc
-	lastInput  <-chan struct{}
-	stopReply  context.CancelFunc
-	controller *controller
+	mu       sync.Mutex
+	sess     *session.Session
+	store    *storage.Store
+	lifetime context.Context
+	cancel   context.CancelFunc
+	// transitions orders the input queue, state changes and their notifications.
+	// Provider calls run outside it. mu guards commits racing with cancellation.
+	resumeOnce  sync.Once
+	transitions sync.Mutex
+	pending     []*input
+	closing     *finalization
+	clientsMu   sync.Mutex
+	clients     map[string]*voicePipeline
+	stopReply   context.CancelFunc
+	controller  *controller
 }
 
 // NewConversation binds the restored model context to its persistent store.
 func NewConversation(sess *session.Session, store *storage.Store) *Conversation {
-	c := &Conversation{sess: sess, store: store}
+	c := &Conversation{sess: sess, store: store, clients: make(map[string]*voicePipeline)}
 	c.lifetime, c.cancel = context.WithCancel(context.Background())
 	return c
 }
@@ -49,12 +58,16 @@ func (c *Conversation) reset() {
 	c.cancel()
 	c.lifetime, c.cancel = context.WithCancel(context.Background())
 	c.sess.Reset()
-	c.lastInput = nil
+	c.pending = nil
+	c.closing = nil
 	c.stopReply = nil
 }
 
-func (c *Conversation) setController(ctx context.Context, ownerID, sessionID string) {
-	if c.controller != nil && c.controller.id != ownerID {
+func (c *Conversation) setController(ctx context.Context, ownerID string) {
+	if c.controller != nil {
+		if c.controller.id == ownerID && c.controller.ctx.Err() == nil {
+			return
+		}
 		c.controller.cancel()
 	}
 	ownerCtx, cancel := context.WithCancel(ctx)
@@ -93,6 +106,9 @@ func (c *Conversation) attach(ctx context.Context, ownerID string) (status, id s
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	id = c.store.SessionID()
+	if c.closing != nil {
+		return StatusFinalizing, id, false
+	}
 	if id == "" {
 		endedID, err := c.store.LatestEndedSessionID()
 		if err != nil {
@@ -101,7 +117,7 @@ func (c *Conversation) attach(ctx context.Context, ownerID string) (status, id s
 		return StatusIdle, endedID, false
 	}
 	if c.controller == nil || c.controller.ctx.Err() != nil {
-		c.setController(ctx, ownerID, id)
+		c.setController(ctx, ownerID)
 	}
 	return StatusActive, id, c.controller.id == ownerID && c.controller.ctx.Err() == nil
 }
@@ -119,28 +135,14 @@ func (c *Conversation) start(ctx context.Context, ownerID string) (claimResult, 
 			return claimResult{}, err
 		}
 		c.reset()
-		c.setController(ctx, ownerID, id)
+		c.setController(ctx, ownerID)
 		return claimResult{SessionID: id, Control: true}, nil
 	}
 	if c.controller != nil && c.controller.ctx.Err() == nil && c.controller.id != ownerID {
 		return claimResult{SessionID: id, Control: false}, nil
 	}
-	c.setController(ctx, ownerID, id)
+	c.setController(ctx, ownerID)
 	return claimResult{SessionID: id, Control: true}, nil
-}
-
-func (c *Conversation) end(ownerID string) (bool, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.store.SessionID() == "" || c.controller == nil || c.controller.id != ownerID || c.controller.ctx.Err() != nil {
-		return false, nil
-	}
-	if err := c.store.EndSession(); err != nil {
-		return false, err
-	}
-	c.reset()
-	c.releaseLocked(ownerID)
-	return true, nil
 }
 
 // commit persists before changing the context sent to the next model call.
@@ -170,17 +172,24 @@ func (c *Conversation) commit(ctx context.Context, id, role, text string) (sessi
 type input struct {
 	sessionID   string
 	lifetime    context.Context
-	previous    <-chan struct{}
-	published   chan struct{}
+	source      *voicePipeline
+	kind        FrameType
+	text        string
+	err         error
+	ready       bool
+	missing     string
 	reply       context.Context
 	cancelReply context.CancelFunc
 	textOnly    bool
 }
 
-func (c *Conversation) accept(id string) *input {
+func (c *Conversation) accept(v *voicePipeline, kind FrameType) *input {
+	c.transitions.Lock()
+	defer c.transitions.Unlock()
+	id := v.sessionID
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if id == "" || id != c.store.SessionID() {
+	if id == "" || id != c.store.SessionID() || c.closing != nil {
 		return nil
 	}
 	if c.stopReply != nil {
@@ -189,37 +198,43 @@ func (c *Conversation) accept(id string) *input {
 	reply, cancel := context.WithCancel(c.lifetime)
 	in := &input{
 		sessionID: id, lifetime: c.lifetime,
-		previous: c.lastInput, published: make(chan struct{}),
+		source: v, kind: kind,
 		reply: reply, cancelReply: cancel,
 	}
-	c.lastInput = in.published
+	c.pending = append(c.pending, in)
 	c.stopReply = cancel
 	return in
 }
 
-// finish releases this slot only after its predecessor, even when a
-// disconnect leaves it without a complete utterance. Keep the normal path
-// synchronous so a following session.end cannot overtake a ready text frame.
-func (in *input) finish(publish func()) {
-	complete := func() {
-		defer close(in.published)
-		if in.lifetime.Err() == nil && publish != nil {
-			publish()
+// resolve records results as they arrive, but publishes only the ready prefix.
+// At end the remaining tail belongs to finalization, even after a reconnect.
+func (c *Conversation) resolve(in *input, text string, err error) {
+	received := time.Now()
+	c.transitions.Lock()
+	defer c.transitions.Unlock()
+	if in.lifetime.Err() != nil || in.ready {
+		return
+	}
+	if c.closing != nil && !received.Before(c.closing.deadline) {
+		c.closing.expire()
+		return
+	}
+	in.text, in.err, in.ready = text, err, true
+	if err != nil {
+		in.missing = "recognition_failed"
+	} else if in.kind == FrameAsrResult && strings.TrimSpace(text) == "" {
+		in.missing = "empty_transcript"
+	}
+	if c.closing != nil {
+		c.closing.advance()
+		return
+	}
+	for len(c.pending) > 0 && c.pending[0].ready {
+		next := c.pending[0]
+		c.pending[0] = nil
+		c.pending = c.pending[1:]
+		if next.err != context.Canceled {
+			next.source.publish(next, next.kind, next.text, next.err)
 		}
 	}
-	if in.previous != nil {
-		select {
-		case <-in.previous:
-		default:
-			go func() {
-				select {
-				case <-in.previous:
-				case <-in.lifetime.Done():
-				}
-				complete()
-			}()
-			return
-		}
-	}
-	complete()
 }
