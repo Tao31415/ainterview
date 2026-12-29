@@ -1,0 +1,212 @@
+{
+  "schema": 1,
+  "synthesis": "whole",
+  "environment": "loopback",
+  "samples": [{"name":"pause","speechMs":[180,220,180],"backgroundMs":0},{"name":"noise","speechMs":[320],"backgroundMs":1450},{"name":"long","speechMs":[320],"backgroundMs":0},{"name":"interrupt","speechMs":[320],"backgroundMs":0},{"name":"failure","speechMs":[320],"backgroundMs":0}],
+  "channels": [
+    {
+      "mode": "opus",
+      "browser": "Chromium 161.0.8219.4",
+      "device": "darwin/arm64 Web Audio 48 kHz synthetic duplex, muted",
+      "models": {"llm":"original","asr":"original","tts":"original","voice":"local","ttsHz":24000},
+      "vad": {"threshold":500,"silence_ms":600,"sample_rate":16000},
+      "groups": [
+        {
+          "turns": [
+            {"sample":"pause","endpoint":[1798546466439.278],"asr":[1798546466440.024],"generated":[1798546466443.798],"requests":[{"at":1798546466445.6418,"status":200,"characters":4}],"origin":1798546464970.7668,"startFrame":13408},
+            {"sample":"noise","endpoint":[1798546468124.784],"asr":[1798546468127.7468],"generated":[1798546468132.005],"requests":[{"at":1798546468134.2905,"status":200,"characters":4}],"origin":1798546464969.8,"startFrame":106080},
+            {"sample":"long","endpoint":[1798546469820.4],"asr":[1798546469820.8528],"generated":[1798546470074.711],"requests":[{"at":1798546470076.5613,"status":200,"characters":180}],"origin":1798546464966.5667,"startFrame":187744},
+            {"sample":"interrupt","endpoint":[1798546471740.296],"asr":[1798546471740.902],"generated":[1798546471743.926],"requests":[{"at":1798546471745.1677,"status":200,"characters":4,"cancelled":1798546472120.412}],"origin":1798546464968.1,"startFrame":280416},
+            {"sample":"failure","endpoint":[1798546473042.242],"asr":[1798546473044.2375],"generated":[1798546473047.827],"requests":[{"at":1798546473049.9055,"status":400,"characters":4}],"origin":1798546464967.5667,"startFrame":342112}
+          ],
+          "events": [
+            {"kind":"barge-in","at":1798546465261.2},
+            {"kind":"barge-in","at":1798546465661},
+            {"kind":"llm.done","at":1798546466446.2},
+            {"kind":"packet","at":1798546466447.5},
+            {"kind":"barge-in","at":1798546467201.7},
+            {"kind":"llm.done","at":1798546468134.2},
+            {"kind":"packet","at":1798546468136.7},
+            {"kind":"barge-in","at":1798546468897.8},
+            {"kind":"llm.done","at":1798546470077.4},
+            {"kind":"packet","at":1798546470078.4},
+            {"kind":"barge-in","at":1798546470817.4},
+            {"kind":"llm.done","at":1798546471747},
+            {"kind":"packet","at":1798546471750.2},
+            {"kind":"barge-in","at":1798546472118.8},
+            {"kind":"llm.done","at":1798546473052.2},
+            {"kind":"error","at":1798546473054,"stage":"tts"}
+          ],
+          "spans": [[[13409,22048],[32609,41248],[106081,121440],[187745,203104],[280417,295776],[342113,357472]],[[76753,92032],[157905,173184],[251089,266368],[331473,343296]]],
+          "frame": 436352,
+          "rate": 48000,
+          "uplink": 454
+        },
+        {
+          "turns": [
+            {"sample":"pause","endpoint":[1798546475756.05],"asr":[1798546475756.384],"generated":[1798546475757.428],"requests":[{"at":1798546475757.9617,"status":200,"characters":4}],"origin":1798546474283.1667,"startFrame":13408},
+            {"sample":"noise","endpoint":[1798546477436.19],"asr":[1798546477436.5752],"generated":[1798546477439.362],"requests":[{"at":1798546477440.9072,"status":200,"characters":4}],"origin":1798546474280.1667,"startFrame":106336},
+            {"sample":"long","endpoint":[1798546479116.429],"asr":[1798546479117.0295],"generated":[1798546479371.989],"requests":[{"at":1798546479374.3745,"status":200,"characters":180}],"origin":1798546474282.2668,"startFrame":186976},
+            {"sample":"interrupt","endpoint":[1798546481057.696],"asr":[1798546481058.3809],"generated":[1798546481061.053],"requests":[{"at":1798546481062.2625,"status":200,"characters":4,"cancelled":1798546481414.7266}],"origin":1798546474279.2668,"startFrame":280672},
+            {"sample":"failure","endpoint":[1798546482337.283],"asr":[1798546482338.0303],"generated":[1798546482339.754],"requests":[{"at":1798546482340.2898,"status":400,"characters":4}],"origin":1798546474282.1667,"startFrame":342112}
+          ],
+          "events": [
+            {"kind":"barge-in","at":1798546474578.4},
+            {"kind":"barge-in","at":1798546474978.1},
+            {"kind":"llm.done","at":1798546475758.5},
+            {"kind":"packet","at":1798546475758.9},
+            {"kind":"barge-in","at":1798546476519.3},
+            {"kind":"llm.done","at":1798546477443.1},
+            {"kind":"packet","at":1798546477446.6},
+            {"kind":"barge-in","at":1798546478198.8},
+            {"kind":"llm.done","at":1798546479375.1},
+            {"kind":"packet","at":1798546479378.4},
+            {"kind":"barge-in","at":1798546480135.9},
+            {"kind":"llm.done","at":1798546481064.3},
+            {"kind":"packet","at":1798546481065.9},
+            {"kind":"barge-in","at":1798546481414.6},
+            {"kind":"llm.done","at":1798546482340.9},
+            {"kind":"error","at":1798546482341.9,"stage":"tts"}
+          ],
+          "spans": [[[13409,22048],[32609,41248],[106337,121696],[186977,202336],[280673,296032],[342113,357472]],[[76753,92032],[157905,173184],[250577,265856],[331473,342528]]],
+          "frame": 436352,
+          "rate": 48000,
+          "uplink": 454
+        },
+        {
+          "turns": [
+            {"sample":"pause","endpoint":[1798546485054.07],"asr":[1798546485054.3037],"generated":[1798546485055.297],"requests":[{"at":1798546485055.844,"status":200,"characters":4}],"origin":1798546483575.0332,"startFrame":13664},
+            {"sample":"noise","endpoint":[1798546486735.024],"asr":[1798546486735.8792],"generated":[1798546486740.764],"requests":[{"at":1798546486742.7625,"status":200,"characters":4}],"origin":1798546483576.0332,"startFrame":106592},
+            {"sample":"long","endpoint":[1798546488435.489],"asr":[1798546488436.0818],"generated":[1798546488688.721],"requests":[{"at":1798546488689.8228,"status":200,"characters":180}],"origin":1798546483573.2,"startFrame":188256},
+            {"sample":"interrupt","endpoint":[1798546490393.177],"asr":[1798546490393.7163],"generated":[1798546490396.997],"requests":[{"at":1798546490398.84,"status":200,"characters":4,"cancelled":1798546490756.9404}],"origin":1798546483576.1667,"startFrame":282208},
+            {"sample":"failure","endpoint":[1798546491673.307],"asr":[1798546491675.6907],"generated":[1798546491679.079],"requests":[{"at":1798546491680.502,"status":400,"characters":4}],"origin":1798546483574.3,"startFrame":344160}
+          ],
+          "events": [
+            {"kind":"barge-in","at":1798546483877.3},
+            {"kind":"barge-in","at":1798546484275.5},
+            {"kind":"llm.done","at":1798546485056.3},
+            {"kind":"packet","at":1798546485056.8},
+            {"kind":"barge-in","at":1798546485817.2},
+            {"kind":"llm.done","at":1798546486744.7},
+            {"kind":"packet","at":1798546486746.3},
+            {"kind":"barge-in","at":1798546487513.2},
+            {"kind":"llm.done","at":1798546488689.7},
+            {"kind":"packet","at":1798546488690.6},
+            {"kind":"barge-in","at":1798546489476},
+            {"kind":"llm.done","at":1798546490400.8},
+            {"kind":"packet","at":1798546490402.8},
+            {"kind":"barge-in","at":1798546490756.7},
+            {"kind":"llm.done","at":1798546491682.4},
+            {"kind":"error","at":1798546491682.5,"stage":"tts"}
+          ],
+          "spans": [[[13665,22304],[32865,41504],[106593,121952],[188257,203616],[282209,297568],[344161,359520]],[[77009,92288],[158161,173440],[251601,266880],[333777,344832]]],
+          "frame": 438400,
+          "rate": 48000,
+          "uplink": 455
+        }
+      ]
+    },
+    {
+      "mode": "pcm",
+      "browser": "Chromium 161.0.8219.4",
+      "device": "darwin/arm64 Web Audio 48 kHz synthetic duplex, muted",
+      "models": {"llm":"original","asr":"original","tts":"original","voice":"local","ttsHz":24000},
+      "vad": {"threshold":500,"silence_ms":600,"sample_rate":16000},
+      "groups": [
+        {
+          "turns": [
+            {"sample":"pause","endpoint":[1798546496206.02],"asr":[1798546496206.4695],"generated":[1798546496207.615],"requests":[{"at":1798546496208.2107,"status":200,"characters":4}],"origin":1798546494742.9333,"startFrame":12896},
+            {"sample":"noise","endpoint":[1798546497886.01],"asr":[1798546497886.3635],"generated":[1798546497888.408],"requests":[{"at":1798546497889.0525,"status":200,"characters":4}],"origin":1798546494739.4333,"startFrame":106592},
+            {"sample":"long","endpoint":[1798546499545.279],"asr":[1798546499545.728],"generated":[1798546499800.503],"requests":[{"at":1798546499804.063,"status":200,"characters":180}],"origin":1798546494741.1333,"startFrame":186464},
+            {"sample":"interrupt","endpoint":[1798546501464.787],"asr":[1798546501465.3982],"generated":[1798546501469.446],"requests":[{"at":1798546501471.5603,"status":200,"characters":4,"cancelled":1798546501827.7136}],"origin":1798546494739.0332,"startFrame":278624},
+            {"sample":"failure","endpoint":[1798546502744.81],"asr":[1798546502745.2065],"generated":[1798546502746.267],"requests":[{"at":1798546502747.0942,"status":400,"characters":4}],"origin":1798546494741.0332,"startFrame":339296}
+          ],
+          "events": [
+            {"kind":"barge-in","at":1798546495028.1},
+            {"kind":"barge-in","at":1798546495427.5},
+            {"kind":"llm.done","at":1798546496209.4},
+            {"kind":"packet","at":1798546496209.8},
+            {"kind":"barge-in","at":1798546496970.1},
+            {"kind":"llm.done","at":1798546497889.4},
+            {"kind":"packet","at":1798546497889.9},
+            {"kind":"barge-in","at":1798546498628.1},
+            {"kind":"llm.done","at":1798546499803.4},
+            {"kind":"packet","at":1798546499805},
+            {"kind":"barge-in","at":1798546500547.8},
+            {"kind":"llm.done","at":1798546501472.9},
+            {"kind":"packet","at":1798546501476.5},
+            {"kind":"barge-in","at":1798546501827.6},
+            {"kind":"llm.done","at":1798546502747.3},
+            {"kind":"error","at":1798546502747.8,"stage":"tts"}
+          ],
+          "spans": [[[12897,21536],[32097,40736],[106593,121952],[186465,201824],[278625,293984],[339297,354656]],[[76159,91520],[156799,172160],[248703,264064],[329087,340224]]],
+          "frame": 433280,
+          "rate": 48000,
+          "uplink": 451
+        },
+        {
+          "turns": [
+            {"sample":"pause","endpoint":[1798546505428.979],"asr":[1798546505429.3562],"generated":[1798546505430.965],"requests":[{"at":1798546505431.9622,"status":200,"characters":4}],"origin":1798546503975.7332,"startFrame":12896},
+            {"sample":"noise","endpoint":[1798546507109.16],"asr":[1798546507109.552],"generated":[1798546507111.153],"requests":[{"at":1798546507111.9375,"status":200,"characters":4}],"origin":1798546503977.7668,"startFrame":105568},
+            {"sample":"long","endpoint":[1798546508789.495],"asr":[1798546508790.1372],"generated":[1798546509045.263],"requests":[{"at":1798546509049.201,"status":200,"characters":180}],"origin":1798546503975.8333,"startFrame":186464},
+            {"sample":"interrupt","endpoint":[1798546510730.489],"asr":[1798546510730.8496],"generated":[1798546510732.582],"requests":[{"at":1798546510733.7676,"status":200,"characters":4,"cancelled":1798546511093.3896}],"origin":1798546503972.8333,"startFrame":279392},
+            {"sample":"failure","endpoint":[1798546512010.459],"asr":[1798546512011.0461],"generated":[1798546512012.596],"requests":[{"at":1798546512013.52,"status":400,"characters":4}],"origin":1798546503975.0332,"startFrame":340832}
+          ],
+          "events": [
+            {"kind":"barge-in","at":1798546504252},
+            {"kind":"barge-in","at":1798546504650.7},
+            {"kind":"llm.done","at":1798546505433.3},
+            {"kind":"packet","at":1798546505435},
+            {"kind":"barge-in","at":1798546506192.7},
+            {"kind":"llm.done","at":1798546507112.7},
+            {"kind":"packet","at":1798546507113.2},
+            {"kind":"barge-in","at":1798546507872.5},
+            {"kind":"llm.done","at":1798546509049.4},
+            {"kind":"packet","at":1798546509052.1},
+            {"kind":"barge-in","at":1798546509813.7},
+            {"kind":"llm.done","at":1798546510735.2},
+            {"kind":"packet","at":1798546510737.8},
+            {"kind":"barge-in","at":1798546511093.3},
+            {"kind":"llm.done","at":1798546512015.4},
+            {"kind":"error","at":1798546512015.4,"stage":"tts"}
+          ],
+          "spans": [[[12897,21536],[32097,40736],[105569,120928],[186465,201824],[279393,294752],[340833,356192]],[[75903,91264],[156287,171648],[249471,264832],[330367,341760]]],
+          "frame": 435328,
+          "rate": 48000,
+          "uplink": 453
+        },
+        {
+          "turns": [
+            {"sample":"pause","endpoint":[1798546514697.01],"asr":[1798546514697.951],"generated":[1798546514706.358],"requests":[{"at":1798546514712.654,"status":200,"characters":4}],"origin":1798546513239.7332,"startFrame":12896},
+            {"sample":"noise","endpoint":[1798546516396.273],"asr":[1798546516396.611],"generated":[1798546516398.13],"requests":[{"at":1798546516399.1184,"status":200,"characters":4}],"origin":1798546513238.7332,"startFrame":106592},
+            {"sample":"long","endpoint":[1798546518076.248],"asr":[1798546518076.549],"generated":[1798546518329.644],"requests":[{"at":1798546518331.3032,"status":200,"characters":180}],"origin":1798546513241.5332,"startFrame":187232},
+            {"sample":"interrupt","endpoint":[1798546520017.661],"asr":[1798546520017.9392],"generated":[1798546520021.522],"requests":[{"at":1798546520023.5164,"status":200,"characters":4,"cancelled":1798546520375.4932}],"origin":1798546513239.4333,"startFrame":280928},
+            {"sample":"failure","endpoint":[1798546521297.667],"asr":[1798546521298.3662],"generated":[1798546521300.408],"requests":[{"at":1798546521301.6868,"status":400,"characters":4}],"origin":1798546513241.9333,"startFrame":342368}
+          ],
+          "events": [
+            {"kind":"barge-in","at":1798546513516.3},
+            {"kind":"barge-in","at":1798546513916.3},
+            {"kind":"llm.done","at":1798546514712.2},
+            {"kind":"packet","at":1798546514714.5},
+            {"kind":"barge-in","at":1798546515479.2},
+            {"kind":"llm.done","at":1798546516399.2},
+            {"kind":"packet","at":1798546516399.7},
+            {"kind":"barge-in","at":1798546517160},
+            {"kind":"llm.done","at":1798546518330.9},
+            {"kind":"packet","at":1798546518331.9},
+            {"kind":"barge-in","at":1798546519095.1},
+            {"kind":"llm.done","at":1798546520023.7},
+            {"kind":"packet","at":1798546520030.5},
+            {"kind":"barge-in","at":1798546520375.2},
+            {"kind":"llm.done","at":1798546521301.4},
+            {"kind":"error","at":1798546521302.2,"stage":"tts"}
+          ],
+          "spans": [[[12897,21536],[32097,40736],[106593,121952],[187233,202592],[280929,296288],[342369,357728]],[[76415,91776],[157311,172672],[250239,265600],[331647,342528]]],
+          "frame": 436352,
+          "rate": 48000,
+          "uplink": 454
+        }
+      ]
+    }
+  ]
+}

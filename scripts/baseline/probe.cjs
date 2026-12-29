@@ -1,0 +1,177 @@
+// Installed only in the isolated Chromium context. Never request a real mic.
+function devices() {
+  if (location.protocol !== "http:") return;
+  const NativeContext = window.AudioContext;
+  const stamp = () => performance.timeOrigin + performance.now();
+  const events = [];
+  let uplink = 0;
+  const NativeSocket = window.WebSocket;
+  window.WebSocket = class extends NativeSocket {
+    send(data) {
+      if (typeof data !== "string") uplink++;
+      super.send(data);
+    }
+    constructor(...args) {
+      super(...args);
+      this.addEventListener("message", ({ data }) => {
+        if (typeof data !== "string") {
+          if (events.at(-1)?.kind !== "packet")
+            events.push({ kind: "packet", at: stamp() });
+          return;
+        }
+        const env = JSON.parse(data);
+        if (env.type === "barge-in" || env.type === "llm.done")
+          events.push({ kind: env.type, at: stamp() });
+        if (env.type === "error")
+          events.push({ kind: "error", at: stamp(), stage: env.data.kind });
+      });
+    }
+  };
+
+  let stream;
+  let check;
+  navigator.mediaDevices.getUserMedia = async () => {
+    if (!window.allowed) throw new DOMException("denied", "NotAllowedError");
+    if (stream) return stream;
+    check = new NativeContext();
+    const dest = check.createMediaStreamDestination();
+    await check.resume();
+
+    return dest.stream;
+  };
+
+  // One worklet observes the generated microphone and the UI's audio output
+  // on a common sample clock. Its own output stays silent. Do not infer
+  // playback from packet delivery, source.start(), source.stop() or onended.
+  window.beginSampleGroup = async (processor) => {
+    await check?.close();
+    check = null;
+    const ctx = new NativeContext({ sampleRate: 48000 });
+    const url = URL.createObjectURL(
+      new Blob([processor], { type: "text/javascript" }),
+    );
+    try {
+      await ctx.audioWorklet.addModule(url);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    const tap = new AudioWorkletNode(ctx, "baseline-tap", {
+      numberOfInputs: 2,
+    });
+    tap.connect(ctx.destination);
+    const dest = ctx.createMediaStreamDestination();
+    stream = dest.stream;
+    // A cross-context MediaStream bridge can buffer or replay chunks. Feed
+    // the UI's real capture worklet directly from the observed input bus.
+    const mic = ctx.createGain();
+    // Keep sending the same silent frames as an open microphone between
+    // utterances. A disconnected bus cannot advance the silence endpoint.
+    const silence = ctx.createConstantSource();
+    silence.offset.value = 0;
+    silence.connect(mic);
+    silence.start();
+    mic.connect(tap, 0, 0);
+    ctx.createMediaStreamSource = () => mic;
+    const speaker = ctx.createGain();
+    speaker.connect(tap, 0, 1);
+    speaker.connect(ctx.destination);
+    const createSource = ctx.createBufferSource.bind(ctx);
+    ctx.createBufferSource = () => {
+      const source = createSource();
+      const connect = source.connect.bind(source);
+      source.connect = (target, ...args) =>
+        connect(target === ctx.destination ? speaker : target, ...args);
+      return source;
+    };
+    // Simulate one duplex device. The UI closes capture and playback
+    // separately, so closing this shared test device must be idempotent.
+    const close = ctx.close.bind(ctx);
+    ctx.close = () => (ctx.state === "closed" ? Promise.resolve() : close());
+    window.AudioContext = new Proxy(NativeContext, { construct: () => ctx });
+    await ctx.resume();
+    const rate = ctx.sampleRate;
+    const spans = [[], []];
+
+    let frame = 0;
+    tap.port.onmessage = ({ data }) => {
+      frame = data.through;
+      for (const [channel, first, last] of data.ranges) {
+        const list = spans[channel];
+        const prev = list.at(-1);
+        // Ignore zero crossings, preserve pauses and any resumption.
+        if (prev && first - prev[1] < rate * 0.01) prev[1] = last;
+        else list.push([first, last]);
+      }
+    };
+    events.length = 0;
+    uplink = 0;
+    window.probe = {
+      close: () => ctx.close(),
+      emit({ speechMs, backgroundMs }) {
+        const buffer = ctx.createBuffer(
+          1,
+          (rate * (speechMs.reduce((a, b) => a + b, 0) + backgroundMs)) / 1000,
+          rate,
+        );
+        const samples = buffer.getChannelData(0);
+        let i = 0;
+        for (const [k, ms] of speechMs.entries()) {
+          const end = i + (rate * ms) / 1000;
+          for (; i < end; i++)
+            if (k % 2 === 0)
+              samples[i] = 0.28 * Math.sin((2 * Math.PI * 440 * i) / rate);
+        }
+        if (backgroundMs) {
+          let seed = 17;
+          for (let j = 0; j < samples.length; j++) {
+            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+            samples[j] += 0.006 * (seed / 2147483648 - 1);
+          }
+        }
+        const src = createSource();
+        src.buffer = buffer;
+        src.connect(mic);
+        const origin = stamp() - ctx.currentTime * 1000;
+        const startFrame = Math.round(ctx.currentTime * rate) + 2400;
+        src.start(startFrame / rate);
+        return { origin, startFrame };
+      },
+      snapshot() {
+        return { events, spans, frame, rate, uplink };
+      },
+    };
+  };
+  window.releaseSampleGroup = async () => {
+    await window.probe.close();
+    window.AudioContext = NativeContext;
+    stream = undefined;
+  };
+}
+
+// Runs on the render thread. Send frame indices only, never audio samples.
+function worklet() {
+  class Tap extends AudioWorkletProcessor {
+    process(inputs, outputs) {
+      const ranges = [];
+      for (const [channel, input] of inputs.entries()) {
+        const samples = input[0];
+        if (!samples) continue;
+        let first = 0;
+        let end = samples.length;
+        while (first < end && Math.abs(samples[first]) < 0.01) first++;
+        while (end > first && Math.abs(samples[end - 1]) < 0.01) end--;
+        if (end > first)
+          ranges.push([channel, currentFrame + first, currentFrame + end]);
+      }
+      if (ranges.length || currentFrame % 1024 === 0)
+        this.port.postMessage({
+          ranges,
+          through: currentFrame + outputs[0][0].length,
+        });
+      return true;
+    }
+  }
+  registerProcessor("baseline-tap", Tap);
+}
+
+module.exports = { devices, processor: `(${worklet.toString()})()` };
