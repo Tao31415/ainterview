@@ -73,6 +73,23 @@ cd core
 go test -race -count=1 ./cmd/core -run 'TestFirstRun|TestProviderCheck|TestConfigUpdate'
 ```
 
+**切片 25 验证记录**　Core 的 `session.snapshot` 与 `session.status` 增加 `control` 标记；`Conversation` 记录唯一存活的控制连接并随其断开释放，重复开始返回原会话编号，其他页面仅能查看状态与历史。空闲、非控制页及旧连接的语音、文字与结束均返回 `readonly` 拒绝，不解码、不落盘、不调用模型；控制页状态变化会广播给只读页。
+
+| 操作 | 实测结果 |
+| --- | --- |
+| 两页同时开始，控制页重复开始并发言，另一页发语音、文字和结束 | 只创建一个会话；控制页得到原编号且转录不消失，只读页收到相同会话状态；拒绝帧不调用模型、不写音频或消息，随后正常提问的上下文不含被拒内容 |
+| 空闲连接发语音与文字，再先开始会话 | 空闲输入返回 `readonly`，语音、文字和打断断言在开始后通过，模型上下文与持久化消息只有开始后的内容 |
+| 关闭控制页，只读页点击开始恢复同场，旧页重连为只读后发迟到输入与结束 | 恢复同一编号和完整转录；迟到输入与结束被拒绝，原场继续由唯一控制页推进；结束一次再开始得到新编号 |
+| 刷新、掉线及 Core 重启后核对快照与历史详情 | 进行中重启后首个连接恢复控制，第二个连接为只读，均看到同一会话与 2 条消息；结束后重启保持空闲，快照、评分与历史详情 4 条消息顺序一致且无重复，最多一个控制页 |
+
+在 Chromium 用真实 Core、隔离数据目录和本机模拟服务完成双标签页验证；另在 `core/internal/transport/control_test.go` 用 Opus 与 PCM 两条真实双工连接覆盖拒绝、恢复与重启。使用本机模拟服务和浏览器默认文本输入，未测试真实麦克风或外部模型。
+
+```sh
+cd core
+go test -race -shuffle=on -count=20 ./...
+go test -race -count=1 ./internal/transport -run 'TestTransport(SingleController|ControlPage|RecoveryAnd|RestartKeeps|IdleInput)'
+```
+
 **阶段验收**　用同一套测试分别跑 Opus 和 PCM。连续两场交替执行语音、文字、打断、断线和结束，核对页面、历史详情与评分输入。对末句分别覆盖判停前结束、识别中结束、超时后返回。再验证同场连续开口不会丢掉前一段转录，文字回复挂起时仍能结束，重复开始再结束后重启仍为空闲。任何跨场写入、未说明的回答丢失或空会话得分都阻止进入 M2。收尾边界见 [ADR 0026](adr/0026-session-finalization-before-scoring.md)。
 
 ## M2　对话提速与练习配置
