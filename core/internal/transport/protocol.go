@@ -41,10 +41,12 @@ type SessionRef struct {
 	SessionID string `json:"session_id"`
 }
 
-// SessionStatus is the payload of a session.status event.
+// SessionStatus is the payload of a session.status or session.idle event.
+// Control tells the receiving page whether it owns the active session.
 type SessionStatus struct {
 	Status    string `json:"status"`
 	SessionID string `json:"session_id"`
+	Control   bool   `json:"control"`
 }
 
 // ErrorPayload is the payload of an error event.
@@ -88,10 +90,12 @@ type SnapshotMessage struct {
 }
 
 // SessionSnapshotData is the payload of session.snapshot sent on connect so a
-// reconnecting UI can restore session state from persisted storage.
+// reconnecting UI can restore session state from persisted storage. Control is
+// true only when this connection is the single controller of an active session.
 type SessionSnapshotData struct {
 	Status    string            `json:"status"`
 	SessionID string            `json:"session_id"`
+	Control   bool              `json:"control"`
 	Messages  []SnapshotMessage `json:"messages"`
 }
 

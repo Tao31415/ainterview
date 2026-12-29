@@ -1466,22 +1466,68 @@ func TestTransportTextFollowsPendingSpeech(t *testing.T) {
 }
 
 func TestTransportIdleInputCannotStartATurn(t *testing.T) {
-	llm := captureLLM{make(chan []model.Message, 2), "follow-up"}
-	url := voiceServer(t, "pcm", fakeASR{"idle"}, llm, fakeTTS{}, nil)
-	conn, _ := connectVoice(t, url)
+	llm := captureLLM{make(chan []model.Message, 4), "follow-up"}
+	store := newTestStore(t)
+	server := NewServer(&model.Providers{LLM: llm, ASR: fakeASR{"spoken"}, TTS: fakeTTS{}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000)
+	srv := httptest.NewServer(http.HandlerFunc(server.Handle))
+	t.Cleanup(srv.Close)
+	url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws?audio=pcm"
+	conn, snapshot := connectVoice(t, url)
+	if snapshot.Status != StatusIdle || snapshot.Control {
+		t.Fatalf("expected idle read-only snapshot, got %+v", snapshot)
+	}
+
 	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "idle"}})
-	expectEvent(t, conn, FrameError)
+	if env := expectEvent(t, conn, FrameError); env.Data.(map[string]any)["kind"] != "readonly" {
+		t.Fatalf("expected readonly error for idle text, got %+v", env)
+	}
 	if err := conn.Write(t.Context(), websocket.MessageBinary, pcmBytes(testSpeechSamples())); err != nil {
 		t.Fatal(err)
 	}
+	if env := expectEvent(t, conn, FrameError); env.Data.(map[string]any)["kind"] != "readonly" {
+		t.Fatalf("expected readonly error for idle speech, got %+v", env)
+	}
+	select {
+	case got := <-llm.histories:
+		t.Fatalf("idle text reached model: %+v", got)
+	default:
+	}
+
 	sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
-	expectEvent(t, conn, FrameSessionStatus)
+	status := expectEvent(t, conn, FrameSessionStatus)
+	if status.Data.(map[string]any)["control"] != true {
+		t.Fatalf("expected control after start, got %+v", status)
+	}
+	id := status.Data.(map[string]any)["session_id"].(string)
+	if store.SessionID() != id {
+		t.Fatalf("expected active session %s, got %s", id, store.SessionID())
+	}
+
+	// Voice, barge-in and text assertions are preserved once a session exists.
+	sendVoice(t, conn, "pcm", 4, 5)
+	if event := expectEvent(t, conn, FrameAsrResult); event.Data.(map[string]any)["text"] != "spoken" {
+		t.Fatalf("unexpected transcript: %+v", event)
+	}
+	expectEvent(t, conn, FrameLLMDelta)
+	expectEvent(t, conn, FrameLLMEnd)
 	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "actual"}})
 	expectEvent(t, conn, FrameChatAccepted)
 	expectEvent(t, conn, FrameLLMDelta)
 	expectEvent(t, conn, FrameLLMEnd)
-	if got := receive(t, llm.histories); !slices.Equal(got, []model.Message{{Role: "user", Content: "actual"}}) {
-		t.Fatalf("idle input reached model: %+v", got)
+	want := []model.Message{{Role: "user", Content: "spoken"}, {Role: "assistant", Content: "follow-up"}, {Role: "user", Content: "actual"}}
+	var last []model.Message
+	for range 2 {
+		last = receive(t, llm.histories)
+	}
+	if !slices.Equal(last, want) {
+		t.Fatalf("idle input reached model: %+v, want %+v", last, want)
+	}
+	msgs, err := store.Messages(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 4 || msgs[0].Content != "spoken" || msgs[1].Content != "follow-up" || msgs[2].Content != "actual" || msgs[3].Content != "follow-up" {
+		t.Fatalf("unexpected persisted messages after idle input: %+v", msgs)
 	}
 }
 

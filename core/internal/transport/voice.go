@@ -35,15 +35,18 @@ type voicePipeline struct {
 	llm           model.LLM
 	tts           model.TTS
 	*Conversation
-	sessionID  string
-	constraint interview.Constraint
-	pcmMode    bool
-	pcmUplink  *audio.StreamResampler
-	partial    *input
-	respCancel context.CancelFunc
+	ownerID        string
+	sessionID      string
+	constraint     interview.Constraint
+	pcmMode        bool
+	pcmUplink      *audio.StreamResampler
+	partial        *input
+	respCancel     context.CancelFunc
+	readOnlyWarned bool
 }
 
 func newVoicePipeline(
+	ownerID string,
 	conn *websocket.Conn,
 	asr model.ASR,
 	tts model.TTS,
@@ -58,6 +61,7 @@ func newVoicePipeline(
 		ttsSampleRate = 24000
 	}
 	v := &voicePipeline{
+		ownerID:       ownerID,
 		conn:          conn,
 		vadConfig:     vadCfg,
 		sampleRate:    vadCfg.SampleRate,
@@ -86,11 +90,26 @@ func (v *voicePipeline) resetInput() error {
 	return err
 }
 
+// canWrite reports whether this connection is the sole controller of the
+// active session. Idle, occupied and superseded connections cannot speak or
+// end a session, and their audio is never decoded or persisted.
+func (v *voicePipeline) canWrite() bool {
+	return v.sessionID != "" && v.Conversation.isController(v.ownerID)
+}
+
+func (v *voicePipeline) readOnlyError(ctx context.Context, message string) {
+	_ = v.writeEnv(ctx, Envelope{Type: FrameError, Data: ErrorPayload{Kind: "readonly", Message: message}})
+}
+
 // feed decodes one uplink Opus packet (or accepts one 48kHz PCM fallback
 // chunk), appends the decoded PCM to storage, feeds the segmenter, emits
 // barge-in on speech onset, and starts a response when an utterance completes.
 func (v *voicePipeline) feed(ctx context.Context, frame []byte) {
-	if v.sessionID == "" {
+	if !v.canWrite() {
+		if !v.readOnlyWarned {
+			v.readOnlyWarned = true
+			v.readOnlyError(ctx, "当前页面不能发言，请先开始会话或等待控制页释放。")
+		}
 		return
 	}
 	var pcm []byte
