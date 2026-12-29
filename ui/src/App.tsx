@@ -55,6 +55,7 @@ export default function App() {
   const [control, setControl] = useState(false);
   const scores = useScoreUpdates();
   const [message, setMessage] = useState("");
+  const [budgetError, setBudgetError] = useState<string | null>(null);
   const [audioError, setAudioError] = useState<string | null>(null);
   const [transcript, setTranscript] = useState<Turn[]>([]);
   const [endedId, setEndedId] = useState("");
@@ -146,6 +147,7 @@ export default function App() {
   }
 
   function startSession(voice: boolean) {
+    setBudgetError(null);
     if (sessionStatus === "active") {
       if (
         activeRef.current &&
@@ -260,6 +262,7 @@ export default function App() {
     setControl(isControl);
     setSessionStatus(data.status);
     setSessionPractice(data.practice_config?.name ?? "配置未知");
+    setBudgetError(null);
     setTranscript(messages);
     setEndedId(data.status === "idle" ? data.session_id : "");
     scores.update();
@@ -352,6 +355,7 @@ export default function App() {
     switch (env.type) {
       case "chat.accepted":
       case "asr.result": {
+        setBudgetError(null);
         const text = data?.text;
         if (text) {
           const turn = { id: ++turnIdRef.current, role: "user", text };
@@ -410,6 +414,9 @@ export default function App() {
             state: "failed",
             message: data.message,
           });
+        } else if (data?.kind === "context_budget") {
+          enableMicOnStart.current = false;
+          setBudgetError(data.message ?? "练习内容超出上下文预算。");
         } else if (data?.kind === "readonly") {
           setAudioError(data.message ?? "当前页面不可操作。");
         } else {
@@ -570,6 +577,11 @@ export default function App() {
             <p className="note" data-testid="barge-in">
               打断触发：{bargeInCount > 0 ? `已触发 ${bargeInCount} 次` : "无"}
             </p>
+            {budgetError ? (
+              <p className="error" role="alert" data-testid="context-error">
+                {budgetError}
+              </p>
+            ) : null}
             {audioError ? (
               <p className="error" data-testid="audio-error">
                 {audioError}

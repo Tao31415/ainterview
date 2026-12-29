@@ -1,75 +1,82 @@
 package session
 
-// Message is a single conversation turn.
+import (
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+// Message is one persisted utterance or interviewer reply.
 type Message struct {
-	Role    string // "user" or "assistant"
+	Role    string
 	Content string
 }
 
-// Context is the assembled context for the LLM: a summary of older turns plus
-// the recent window of full messages (ADR 0014).
-type Context struct {
-	Summary  string
-	Messages []Message
+type turn struct {
+	Message
+	size  int
+	first bool
 }
 
-// Session holds a single conversation (single-session first, ADR 0012).
+// Session is a bounded projection of one session's ordered SQLite messages.
+// Keep enough recent text for even an empty system prompt. The actual prompt
+// and any further eviction are determined independently for each request.
 type Session struct {
-	messages []Message
-	summary  string
-	window   int
+	window    int // optional additional message cap; zero uses only the rune budget
+	recent    []turn
+	size      int
+	anchor    string
+	older     []string
+	olderSize int
 }
 
-// defaultWindow is the number of recent messages kept in full.
-const defaultWindow = 10
-
-// NewSession creates a session that keeps the most recent `window` messages in
-// full, folding older turns into a summary.
 func NewSession(window int) *Session {
-	if window <= 0 {
-		window = defaultWindow
-	}
 	return &Session{window: window}
 }
 
-// AddMessage appends a turn, folding the oldest turn into the summary when the
-// window overflows.
-func (s *Session) AddMessage(role, content string) {
-	s.messages = append(s.messages, Message{Role: role, Content: content})
-	for len(s.messages) > s.window {
-		oldest := s.messages[0]
-		s.messages = s.messages[1:]
-		s.summary = appendSummary(s.summary, oldest)
-	}
-}
-
-// BuildContext assembles the summary and the recent window of full messages.
-func (s *Session) BuildContext() Context {
-	return Context{
-		Summary:  s.summary,
-		Messages: append([]Message(nil), s.messages...),
-	}
-}
-
-// Reset clears the conversation, starting a fresh session.
 func (s *Session) Reset() {
-	s.messages = nil
-	s.summary = ""
+	*s = Session{window: s.window}
 }
 
-// appendSummary folds one turn into the running summary. Slice 6 uses a simple
-// keypoint line; a real LLM-based summarization can replace this later.
-func appendSummary(summary string, m Message) string {
-	line := m.Role + ": " + truncate(m.Content, 120)
-	if summary == "" {
-		return line
+func (s *Session) AddMessage(role, content string) {
+	first := role == "user" && s.anchor == "" && strings.TrimSpace(content) != ""
+	if first {
+		s.anchor = firstAnchor(content)
 	}
-	return summary + "\n" + line
+	// A single answer can exceed the whole budget. Preserve its full size
+	// for clipping decisions without retaining the full backing string.
+	n := utf8.RuneCountInString(content)
+	if n > InputLimit {
+		content = clip(content, InputLimit)
+	}
+	s.recent = append(s.recent, turn{Message{role, content}, n, first})
+	s.size += max(1, n)
+	for len(s.recent) > 1 && (s.size > InputLimit || (s.window > 0 && len(s.recent) > s.window)) {
+		old := s.recent[0]
+		s.recent[0] = turn{}
+		s.recent = s.recent[1:]
+		s.size -= max(1, old.size)
+		if !old.first {
+			line := old.excerpt()
+			s.older = append(s.older, line)
+			s.olderSize += utf8.RuneCountInString(line) + 1
+			for s.olderSize > ordinaryLimit {
+				s.olderSize -= utf8.RuneCountInString(s.older[0]) + 1
+				s.older[0] = ""
+				s.older = s.older[1:]
+			}
+		}
+	}
 }
 
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
+// Context freezes the projection before an asynchronous reply. The next
+// commit, interruption or session reset cannot mutate the in-flight view.
+type Context struct {
+	recent []turn
+	anchor string
+	older  []string
+}
+
+func (s *Session) BuildContext() Context {
+	return Context{slices.Clone(s.recent), s.anchor, slices.Clone(s.older)}
 }

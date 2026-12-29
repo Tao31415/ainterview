@@ -54,6 +54,9 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
+	// The default 32 KiB can reject a long CJK answer before it reaches
+	// persistence. This wire limit is separate from the model text budget.
+	conn.SetReadLimit(1 << 20)
 
 	ownerID := fmt.Sprintf("conn-%d", nextOwnerID.Add(1))
 	ctx, cancel := context.WithCancel(r.Context())
@@ -243,8 +246,13 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 			}
 			var err error
 			practice, err = s.practiceForStart(env)
-			if err == nil && mode != "" && practice == nil {
-				err = errors.New("请先选择练习配置。")
+			if err == nil && mode != "" {
+				if practice == nil {
+					err = errors.New("请先选择练习配置。")
+				} else if !openingFits(*practice) {
+					v.budgetError(ctx, "", openingTooLong)
+					return
+				}
 			}
 			if err != nil {
 				v.fail(ctx, v.sessionID, err)
