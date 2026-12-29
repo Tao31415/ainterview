@@ -1316,6 +1316,13 @@ func expectEvent(t *testing.T, conn *websocket.Conn, want FrameType) Envelope {
 
 func sendVoice(t *testing.T, conn *websocket.Conn, mode string, speech, silence int) {
 	t.Helper()
+	writeVoiceFrames(t, conn, mode, speech, silence)
+	if speech > 0 {
+		expectEvent(t, conn, FrameBargeIn)
+	}
+}
+func writeVoiceFrames(t *testing.T, conn *websocket.Conn, mode string, speech, silence int) {
+	t.Helper()
 	var frames [][]int16
 	for range speech {
 		frames = append(frames, testSpeechSamples())
@@ -1337,9 +1344,6 @@ func sendVoice(t *testing.T, conn *websocket.Conn, mode string, speech, silence 
 		if err := conn.Write(ctx, websocket.MessageBinary, frame); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if speech > 0 {
-		expectEvent(t, conn, FrameBargeIn)
 	}
 }
 

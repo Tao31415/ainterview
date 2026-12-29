@@ -58,6 +58,7 @@ type Store struct {
 	audioDir    string
 	sessionID   string
 	practice    *PracticeConfig
+	opening     *Opening
 	audioFile   *os.File
 	interrupted *Checkpoint
 	gaps        []MissingInput
@@ -112,7 +113,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 	started_at INTEGER,
 	ended_at INTEGER,
 	practice_config_id TEXT,
-	practice_config TEXT
+	practice_config TEXT,
+ opening TEXT
 );
 CREATE TABLE IF NOT EXISTS practice_configs (
 	id TEXT PRIMARY KEY,
@@ -158,7 +160,7 @@ CREATE TABLE IF NOT EXISTS dimension_scores (
 	}
 	// Older databases already have sessions, so add the snapshot columns
 	// individually instead of relying on CREATE TABLE IF NOT EXISTS.
-	for _, column := range []string{"practice_config_id TEXT", "practice_config TEXT"} {
+	for _, column := range []string{"practice_config_id TEXT", "practice_config TEXT", "opening TEXT"} {
 		name := column[:strings.IndexByte(column, ' ')]
 		var present int
 		if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name=?`, name).Scan(&present); err != nil {
@@ -200,6 +202,9 @@ func (s *Store) resumeOpenSession() error {
 	if err != nil {
 		return err
 	}
+	if err := s.restoreOpening(id); err != nil {
+		return err
+	}
 	if err := s.loadCheckpoint(id); err != nil {
 		return err
 	}
@@ -230,6 +235,18 @@ func (s *Store) StartSession() (string, error) {
 // boundary. Later edits therefore cannot change an active or historical
 // session's prompt or scoring rubric.
 func (s *Store) StartSessionWithPracticeConfig(p PracticeConfig) (string, error) {
+	return s.startSession(p, nil)
+}
+
+func (s *Store) startSession(p PracticeConfig, opening *Opening) (string, error) {
+	var state any
+	if opening != nil {
+		b, err := json.Marshal(opening)
+		if err != nil {
+			return "", err
+		}
+		state = string(b)
+	}
 	id := fmt.Sprintf("%d", time.Now().UnixNano())
 	var practice *PracticeConfig
 	var practiceID, snapshot any
@@ -249,14 +266,14 @@ func (s *Store) StartSessionWithPracticeConfig(p PracticeConfig) (string, error)
 		return "", fmt.Errorf("open audio file: %w", err)
 	}
 	if _, err := s.db.Exec(
-		`INSERT INTO sessions (id, started_at, practice_config_id, practice_config) VALUES (?, ?, ?, ?)`,
-		id, time.Now().UnixMilli(), practiceID, snapshot,
+		`INSERT INTO sessions (id, started_at, practice_config_id, practice_config, opening) VALUES (?, ?, ?, ?, ?)`,
+		id, time.Now().UnixMilli(), practiceID, snapshot, state,
 	); err != nil {
 		_ = f.Close()
 		_ = os.Remove(path)
 		return "", fmt.Errorf("start session: %w", err)
 	}
-	s.sessionID, s.audioFile, s.practice = id, f, practice
+	s.sessionID, s.audioFile, s.practice, s.opening = id, f, practice, opening
 	return id, nil
 }
 
@@ -281,6 +298,7 @@ func (s *Store) clearSession() {
 		s.audioFile = nil
 	}
 	s.practice = nil
+	s.opening = nil
 	s.interrupted = nil
 	s.gaps = nil
 	s.sessionID = ""

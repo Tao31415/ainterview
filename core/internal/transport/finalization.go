@@ -31,7 +31,7 @@ func (f *finalization) progress() *storage.Finalization {
 
 func (s *Server) closingStatus() SessionStatus {
 	id := s.store.SessionID()
-	return SessionStatus{Status: StatusFinalizing, SessionID: id, Finalization: s.closing.progress(), PracticeConfig: s.store.ActivePracticeConfig()}
+	return SessionStatus{Opening: s.store.ActiveOpening(), Status: StatusFinalizing, SessionID: id, Finalization: s.closing.progress(), PracticeConfig: s.store.ActivePracticeConfig()}
 }
 
 func (s *Server) handleEnd(ctx context.Context, v *voicePipeline, env Envelope) {
@@ -56,6 +56,7 @@ func (s *Server) handleEnd(ctx context.Context, v *voicePipeline, env Envelope) 
 		v.readOnlyError(ctx, "当前页面不能结束会话。")
 		return
 	}
+	v.skipOpening(false)
 	f := &finalization{Server: s, deadline: received.Add(s.FinalizationTimeout)}
 	s.mu.Lock()
 	s.closing = f
@@ -116,6 +117,7 @@ func (f *finalization) advance() {
 	f.cancel()
 	id := f.store.SessionID()
 	practice := f.store.ActivePracticeConfig()
+	opening := f.store.ActiveOpening()
 	scorer := f.scorer
 	if scorer != nil && practice != nil {
 		scorer = scorer.WithRubric(practice.Rubric)
@@ -140,7 +142,7 @@ func (f *finalization) advance() {
 	f.mu.Unlock()
 
 	idle := SessionIdleData{
-		SessionSnapshotData: SessionSnapshotData{Status: StatusIdle, SessionID: id, Finalization: info, Messages: snapshotMessages(msgs), PracticeConfig: practice},
+		SessionSnapshotData: SessionSnapshotData{Opening: opening, Status: StatusIdle, SessionID: id, Finalization: info, Messages: snapshotMessages(msgs), PracticeConfig: practice},
 		Scoring:             state.Status == storage.ScoreRunning,
 		ScoreState:          state,
 	}

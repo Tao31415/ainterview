@@ -4,6 +4,7 @@ import { type AudioPipe, createAudioPipe, preferredAudioFormat } from "./audio";
 import {
   type Envelope,
   type Finalization,
+  type Opening,
   type SessionSnapshotData,
   type SessionStatusData,
   useTransport,
@@ -13,6 +14,7 @@ import { ConfigPanel } from "./ConfigPanel";
 import { FinalizationNotice } from "./FinalizationNotice";
 import { Readiness, deviceError, useReadiness } from "./Readiness";
 import { ScorePanel, useScoreUpdates } from "./ScorePanel";
+import { openingLabel, openingPlayer } from "./opening";
 
 interface Turn {
   id: number;
@@ -46,7 +48,10 @@ export default function App() {
   const [events, setEvents] = useState<Envelope[]>([]);
   const sessionRef = useRef("");
   const activeRef = useRef(false);
-  const controlRef = useRef(false);
+  const [opening, setOpening] = useState<Opening>();
+  const openingRef = useRef<Opening | undefined>(undefined);
+  const player = useRef<ReturnType<typeof openingPlayer> | null>(null);
+  const enableMicOnStart = useRef(false);
   const [control, setControl] = useState(false);
   const scores = useScoreUpdates();
   const [message, setMessage] = useState("");
@@ -62,18 +67,117 @@ export default function App() {
   const { status, send, sendBinary } = useTransport({
     onEvent: receiveEvent,
     onBinary(data) {
-      if (activeRef.current) audioPipeRef.current?.play(data);
+      if (!activeRef.current) return;
+      if (player.current) player.current.play(data);
+      else audioPipeRef.current?.play(data);
     },
     onDisconnect() {
       readiness.disconnect();
       activeRef.current = false;
-      controlRef.current = false;
+      stopOpening();
       setControl(false);
       audioPipeRef.current?.stopPlayback();
     },
   });
 
-  useEffect(() => () => audioPipeRef.current?.stop(), []);
+  useEffect(
+    () => () => {
+      audioPipeRef.current?.stop();
+      player.current?.stop();
+    },
+    [],
+  );
+
+  function stopOpening() {
+    enableMicOnStart.current = false;
+    player.current?.stop();
+    player.current = null;
+  }
+
+  function applyOpening(data: SessionStatusData, snapshot: boolean) {
+    const current = data.opening;
+    const previous = openingRef.current;
+    openingRef.current = current;
+    setOpening(current);
+    if (
+      !snapshot &&
+      current?.text === "ready" &&
+      previous?.text !== "ready" &&
+      current.question
+    ) {
+      const question = {
+        id: ++turnIdRef.current,
+        role: "assistant",
+        text: current.question,
+      };
+      setTranscript((prev) => [question, ...prev]);
+    }
+    const auto = enableMicOnStart.current;
+    enableMicOnStart.current = false;
+    if (
+      !activeRef.current ||
+      snapshot ||
+      current?.audio !== "pending" ||
+      !current.playback_id
+    ) {
+      stopOpening();
+    } else {
+      const id = current.playback_id;
+      const session = data.session_id;
+      if (player.current?.id !== id || player.current.session !== session) {
+        stopOpening();
+        player.current = openingPlayer(session, id, (result) =>
+          send({
+            type: "opening.playback",
+            data: { session_id: session, playback_id: id, result },
+          }),
+        );
+      }
+    }
+    if (current?.text === "failed") stopAudio();
+    if (
+      auto &&
+      !snapshot &&
+      activeRef.current &&
+      current?.text === "pending" &&
+      current.audio === "idle"
+    )
+      void startAudio();
+  }
+
+  function startSession(voice: boolean) {
+    if (sessionStatus === "active") {
+      if (
+        activeRef.current &&
+        opening &&
+        !opening.retry_closed &&
+        (opening.text === "failed" || opening.audio === "failed")
+      ) {
+        const stage = opening.text === "failed" ? "text" : "audio";
+        enableMicOnStart.current =
+          stage === "text" && voice && opening.audio === "idle";
+        send({
+          type: "session.start",
+          data: {
+            session_id: sessionRef.current,
+            retry_opening: stage,
+            opening_attempt: opening.attempt,
+            opening_mode: voice ? "voice" : "text",
+          },
+        });
+      } else send({ type: "session.start" });
+      return;
+    }
+    enableMicOnStart.current = voice;
+    setAudioError(null);
+    send({
+      type: "session.start",
+      data: {
+        practice_config_id: practiceConfigID,
+        opening_mode: voice ? "voice" : "text",
+      },
+    });
+  }
 
   async function startAudio() {
     if (!activeRef.current || audioPipeRef.current) return;
@@ -101,7 +205,13 @@ export default function App() {
 
   function sendChat() {
     const text = message.trim();
-    if (text && status === "open" && activeRef.current) {
+    if (
+      text &&
+      status === "open" &&
+      activeRef.current &&
+      openingRef.current?.text !== "failed"
+    ) {
+      player.current?.stop();
       send({
         type: "chat.send",
         data: { text, text_only: !audioPipeRef.current },
@@ -113,6 +223,7 @@ export default function App() {
   function endSession() {
     if (!activeRef.current) return;
     activeRef.current = false;
+    stopOpening();
     stopAudio();
     endingRef.current = sessionRef.current;
     setSessionStatus("finalizing");
@@ -142,9 +253,10 @@ export default function App() {
     }
     endingRef.current = data.status === "finalizing" ? data.session_id : "";
     setFinalization(data.finalization);
+    if (sessionRef.current !== data.session_id) openingRef.current = undefined;
     sessionRef.current = data.session_id;
     activeRef.current = active;
-    controlRef.current = isControl;
+
     setControl(isControl);
     setSessionStatus(data.status);
     setSessionPractice(data.practice_config?.name ?? "配置未知");
@@ -171,6 +283,7 @@ export default function App() {
         })),
         data.control,
       );
+      applyOpening(data, true);
       setEvents([env]);
       return;
     }
@@ -184,7 +297,7 @@ export default function App() {
       } else {
         const active = data.status === "active" && data.control;
         activeRef.current = active;
-        controlRef.current = data.control;
+
         setControl(data.control);
         setSessionStatus(data.status);
         setFinalization(data.finalization);
@@ -195,6 +308,18 @@ export default function App() {
         }
         setEvents((prev) => [...prev, env]);
       }
+      applyOpening(data, false);
+      return;
+    }
+    if (env.type === "opening.audio.end") {
+      const end = env.data as { session_id: string; playback_id: string };
+      const playback = player.current;
+      if (
+        playback &&
+        playback.session === end.session_id &&
+        playback.id === end.playback_id
+      )
+        void playback.end();
       return;
     }
     const data = env.data as
@@ -248,6 +373,7 @@ export default function App() {
         break;
       }
       case "barge-in":
+        player.current?.stop();
         audioPipeRef.current?.stopPlayback();
         break;
       case "session.idle": {
@@ -264,7 +390,9 @@ export default function App() {
           );
         }
         activeRef.current = false;
-        controlRef.current = false;
+        stopOpening();
+        openingRef.current = undefined;
+        setOpening(undefined);
         setControl(false);
         stopAudio();
         setSessionStatus("idle");
@@ -295,11 +423,17 @@ export default function App() {
   const active = connected && sessionStatus === "active" && control;
   const occupied = connected && sessionStatus === "active" && !control;
   const finalizing = sessionStatus === "finalizing";
+  const canAnswer = active && opening?.text !== "failed";
+  const starting = active && opening?.text === "pending";
+  const retryText = active && opening?.text === "failed";
+  const retryAudio =
+    active && opening?.audio === "failed" && !opening.retry_closed;
   const canStart =
     !finalizing &&
     connected &&
     health.isSuccess &&
-    readiness.textReady &&
+    !starting &&
+    (active || readiness.textReady) &&
     (sessionStatus === "active" || !!practiceConfigID);
 
   return (
@@ -368,17 +502,19 @@ export default function App() {
                   ? "已停止录音和播报，收尾完成后即可开始下一场。"
                   : occupied
                     ? "已有控制页正在进行会话，当前页面仅可查看历史；控制页断开后可再次点击「开始会话」继续本场。"
-                    : active
-                      ? micOn
-                        ? "麦克风已开启，可随时打断面试官。"
-                        : "可以输入文字，关闭麦克风时仅接收文字回复。"
-                      : !practiceConfigID
-                        ? "请先加载并选择练习配置。"
-                        : !readiness.textReady
-                          ? "先配置并检查对话生成，再开始会话。"
-                          : readiness.voiceReady
-                            ? "语音与文字均可使用，开始后可开启麦克风。"
-                            : "可以开始文字练习，语音还需完成其余检查。"}
+                    : retryText
+                      ? "请重试开场或结束本场。"
+                      : active
+                        ? micOn
+                          ? "麦克风已开启，可随时打断面试官。"
+                          : "可以输入文字，关闭麦克风时仅接收文字回复。"
+                        : !practiceConfigID
+                          ? "请先加载并选择练习配置。"
+                          : !readiness.textReady
+                            ? "先配置并检查对话生成，再开始会话。"
+                            : readiness.voiceReady
+                              ? "开始后将自动开麦并播报首题，也可仅用文字。"
+                              : "可以开始文字练习，语音还需完成其余检查。"}
             </p>
             <div aria-live="polite">
               <FinalizationNotice
@@ -387,27 +523,46 @@ export default function App() {
                 retry={connected ? requestEnd : undefined}
               />
             </div>
+            {sessionStatus === "active" && opening && (
+              <p
+                data-testid="opening"
+                aria-live="polite"
+                className={opening.message ? "error" : "note"}
+              >
+                {openingLabel(opening)}
+              </p>
+            )}
             <div className="actions">
               <button
                 type="button"
                 className="primary"
-                onClick={() =>
-                  send({
-                    type: "session.start",
-                    data: { practice_config_id: practiceConfigID },
-                  })
-                }
+                onClick={() => startSession(readiness.voiceReady)}
                 disabled={!canStart}
               >
-                开始会话
+                {starting
+                  ? "开场中"
+                  : retryText
+                    ? "重试开场"
+                    : retryAudio
+                      ? "重试播报"
+                      : "开始会话"}
               </button>
+              {sessionStatus === "idle" && readiness.voiceReady && (
+                <button
+                  type="button"
+                  disabled={!canStart}
+                  onClick={() => startSession(false)}
+                >
+                  仅文字开始
+                </button>
+              )}
               <button type="button" onClick={endSession} disabled={!active}>
                 结束会话
               </button>
               <button
                 type="button"
                 onClick={micOn ? stopAudio : startAudio}
-                disabled={!micOn && (!active || !readiness.voiceReady)}
+                disabled={!micOn && (!canAnswer || !readiness.voiceReady)}
               >
                 {micOn ? "关闭麦克风" : "开启麦克风"}
               </button>
@@ -426,14 +581,14 @@ export default function App() {
                 type="text"
                 value={message}
                 placeholder="输入消息…"
-                disabled={!active}
+                disabled={!canAnswer}
                 onChange={(e) => setMessage(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.nativeEvent.isComposing)
                     sendChat();
                 }}
               />
-              <button type="button" onClick={sendChat} disabled={!active}>
+              <button type="button" onClick={sendChat} disabled={!canAnswer}>
                 发送
               </button>
             </div>

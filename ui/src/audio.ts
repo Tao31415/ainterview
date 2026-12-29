@@ -15,6 +15,7 @@ export interface AudioPipe {
   stop: () => void;
   play: (data: ArrayBuffer) => void;
   stopPlayback: () => void;
+  drainPlayback: () => Promise<void>;
 }
 
 function hasWebCodecsAudio(): boolean {
@@ -41,6 +42,7 @@ export function preferredAudioFormat(): AudioWireFormat {
 
 export function createAudioPipe(
   sendBinary: (data: ArrayBuffer) => void,
+  playbackError: () => void = () => {},
 ): AudioPipe {
   const format = preferredAudioFormat();
   let captureCtx: AudioContext | null = null;
@@ -55,6 +57,7 @@ export function createAudioPipe(
   let captureTimestamp = 0;
   let decodeTimestamp = 0;
   let nextPlayTime = 0;
+  let drained: (() => void) | undefined;
   const scheduledSources = new Set<AudioBufferSourceNode>();
 
   async function start() {
@@ -163,15 +166,27 @@ export function createAudioPipe(
   function ensurePlayback() {
     if (!playbackCtx) {
       playbackCtx = new AudioContext();
-      void playbackCtx.resume().catch(() => {});
+      const ctx = playbackCtx;
+      void ctx.resume().catch(() => {
+        if (ctx === playbackCtx) playbackError();
+      });
     }
     if (format === "opus" && !decoder) {
       const current = new AudioDecoder({
         output: (audioData) => {
-          if (decoder === current) scheduleAudio(audioData);
-          else audioData.close();
+          if (decoder !== current) {
+            audioData.close();
+            return;
+          }
+          try {
+            scheduleAudio(audioData);
+          } catch {
+            playbackError();
+          }
         },
-        error: (error) => console.error("audio decoder error", error),
+        error: () => {
+          if (decoder === current) playbackError();
+        },
       });
       decoder = current;
       decoder.configure({
@@ -204,6 +219,7 @@ export function createAudioPipe(
     source.connect(playbackCtx.destination);
     source.onended = () => {
       scheduledSources.delete(source);
+      if (!scheduledSources.size) drained?.();
     };
     scheduledSources.add(source);
     const startAt = Math.max(playbackCtx.currentTime, nextPlayTime);
@@ -236,7 +252,28 @@ export function createAudioPipe(
     decoder.decode(chunk);
   }
 
+  // An empty queue between two chunks does not mean the utterance ended.
+  // Only the explicit stream boundary can start this wait.
+  async function drainPlayback() {
+    const ctx = playbackCtx;
+    if (!ctx) throw new Error("未收到音频");
+    await decoder?.flush();
+    if (ctx !== playbackCtx || !nextPlayTime)
+      throw new Error("没有可播放的音频");
+    if (!scheduledSources.size) return;
+    await new Promise<void>((resolve, reject) => {
+      const ms = Math.max(0, nextPlayTime - ctx.currentTime) * 1000 + 5000;
+      const timer = window.setTimeout(() => reject(new Error("播放超时")), ms);
+      drained = () => {
+        window.clearTimeout(timer);
+        drained = undefined;
+        resolve();
+      };
+    });
+  }
+
   function stopPlayback() {
+    drained?.();
     for (const source of scheduledSources) {
       try {
         source.stop();
@@ -273,7 +310,7 @@ export function createAudioPipe(
     playbackCtx = null;
   }
 
-  return { start, stop, play, stopPlayback };
+  return { start, stop, play, stopPlayback, drainPlayback };
 }
 
 // Check the actual capture setup without sending or retaining microphone data.

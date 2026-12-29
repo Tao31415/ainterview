@@ -113,6 +113,9 @@ func (v *voicePipeline) feed(ctx context.Context, frame []byte) {
 		}
 		return
 	}
+	if v.openingBlocked() {
+		return
+	}
 	var pcm []byte
 	if v.pcmMode {
 		pcm = v.pcmUplink.Feed(frame)
@@ -169,6 +172,9 @@ func (v *voicePipeline) acceptInput(kind FrameType) *input {
 }
 
 func (v *voicePipeline) disconnect() {
+	v.transitions.Lock()
+	v.recoverLostOpening()
+	v.transitions.Unlock()
 	if v.respCancel != nil {
 		v.respCancel()
 	}
@@ -249,51 +255,50 @@ func (v *voicePipeline) respond(in *input, conv session.Context, constraint inte
 	if in.textOnly {
 		return
 	}
-	if streamer, ok := v.tts.(model.StreamingTTS); ok {
-		if err := v.streamTTS(ctx, streamer, response.String()); err != nil {
-			v.providerFailure(ctx, in.sessionID, "tts", err)
-		}
-		return
-	}
-	audioData, err := v.tts.Synthesize(ctx, response.String())
-	if err != nil {
+	if err := v.synthesize(ctx, response.String(), v.writeBinary); err != nil {
 		v.providerFailure(ctx, in.sessionID, "tts", err)
-		return
+	}
+}
+
+type audioWriter func(context.Context, []byte) error
+
+func (v *voicePipeline) synthesize(ctx context.Context, text string, write audioWriter) error {
+	if streamer, ok := v.tts.(model.StreamingTTS); ok {
+		return v.streamTTS(ctx, streamer, text, write)
+	}
+	data, err := v.tts.Synthesize(ctx, text)
+	if err != nil {
+		return err
 	}
 	if ctx.Err() != nil {
-		return
+		return ctx.Err()
 	}
-	pcm48k := audio.ResampleLinear(audioData, v.ttsSampleRate, audio.OpusSampleRate)
-	if len(pcm48k) == 0 {
-		return
+	pcm := audio.ResampleLinear(data, v.ttsSampleRate, audio.OpusSampleRate)
+	if len(pcm) == 0 {
+		return nil
 	}
 	if v.pcmMode {
-		_ = v.writeBinary(ctx, pcm48k)
-		return
+		return write(ctx, pcm)
 	}
 	encoder, err := audio.NewOpusEncoder()
 	if err != nil {
-		v.fail(ctx, in.sessionID, err)
-		return
+		return err
 	}
-	packets, err := encoder.Encode(pcm48k)
+	packets, err := encoder.Encode(pcm)
 	if err != nil {
-		v.fail(ctx, in.sessionID, err)
-		return
+		return err
 	}
 	for _, packet := range packets {
-		if ctx.Err() != nil {
-			return
-		}
-		if err := v.writeBinary(ctx, packet); err != nil {
-			return
+		if err := write(ctx, packet); err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
 // streamTTS incrementally resamples and Opus-encodes TTS audio chunks as they
 // arrive from the provider, writing each 20ms packet to the downlink.
-func (v *voicePipeline) streamTTS(ctx context.Context, streamer model.StreamingTTS, text string) error {
+func (v *voicePipeline) streamTTS(ctx context.Context, streamer model.StreamingTTS, text string, write audioWriter) error {
 	resampler := audio.NewStreamResampler(v.ttsSampleRate, audio.OpusSampleRate)
 	encoder, err := audio.NewOpusStreamEncoder()
 	if err != nil {
@@ -304,7 +309,7 @@ func (v *voicePipeline) streamTTS(ctx context.Context, streamer model.StreamingT
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if err := v.writeBinary(ctx, packet); err != nil {
+			if err := write(ctx, packet); err != nil {
 				return err
 			}
 		}
@@ -317,7 +322,7 @@ func (v *voicePipeline) streamTTS(ctx context.Context, streamer model.StreamingT
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return v.writeBinary(ctx, pcm)
+		return write(ctx, pcm)
 	}
 	if err := streamer.StreamSynthesize(ctx, text, func(chunk []byte) error {
 		if ctx.Err() != nil {

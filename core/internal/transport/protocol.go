@@ -7,17 +7,19 @@ type FrameType string
 
 // Control commands sent from the UI to the Core.
 const (
-	FrameProviderCheck FrameType = "provider.check"
-	FrameSessionStart  FrameType = "session.start"
-	FrameSessionEnd    FrameType = "session.end"
-	FrameChatSend      FrameType = "chat.send"
-	FrameScoreRetry    FrameType = "score.retry"
-	FrameScoreRerun    FrameType = "score.rerun"
+	FrameProviderCheck   FrameType = "provider.check"
+	FrameSessionStart    FrameType = "session.start"
+	FrameOpeningPlayback FrameType = "opening.playback"
+	FrameSessionEnd      FrameType = "session.end"
+	FrameChatSend        FrameType = "chat.send"
+	FrameScoreRetry      FrameType = "score.retry"
+	FrameScoreRerun      FrameType = "score.rerun"
 )
 
 // Events sent from the Core to the UI.
 const (
 	FrameProviderResult  FrameType = "provider.result"
+	FrameOpeningAudioEnd FrameType = "opening.audio.end"
 	FrameHello           FrameType = "hello"
 	FrameSessionStatus   FrameType = "session.status"
 	FrameSessionIdle     FrameType = "session.idle"
@@ -48,6 +50,7 @@ type SessionRef struct {
 // SessionStatus is the payload of a session.status or session.idle event.
 // Control tells the receiving page whether it owns the active session.
 type SessionStatus struct {
+	Opening        *storage.Opening        `json:"opening,omitempty"`
 	Finalization   *storage.Finalization   `json:"finalization,omitempty"`
 	PracticeConfig *storage.PracticeConfig `json:"practice_config,omitempty"`
 	Status         string                  `json:"status"`
@@ -99,6 +102,7 @@ type SnapshotMessage struct {
 // reconnecting UI can restore session state from persisted storage. Control is
 // true only when this connection is the single controller of an active session.
 type SessionSnapshotData struct {
+	Opening        *storage.Opening        `json:"opening,omitempty"`
 	Finalization   *storage.Finalization   `json:"finalization,omitempty"`
 	PracticeConfig *storage.PracticeConfig `json:"practice_config,omitempty"`
 	Status         string                  `json:"status"`

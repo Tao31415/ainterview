@@ -148,7 +148,17 @@ func (s *Store) CompleteFinalization(info *Finalization, tail []FinalInput, cond
 	}
 	defer tx.Rollback()
 	now := time.Now().UnixMilli()
-	result, err := tx.Exec("UPDATE sessions SET ended_at = ? WHERE id = ? AND ended_at IS NULL", now, s.sessionID)
+	// A prior attempt to stop the opening may itself have hit the write lock.
+	// Include its final state in the same commit as the end of the session.
+	var opening any
+	if s.opening != nil {
+		raw, err := json.Marshal(s.opening)
+		if err != nil {
+			return nil, ScoreState{}, err
+		}
+		opening = string(raw)
+	}
+	result, err := tx.Exec("UPDATE sessions SET ended_at = ?, opening = ? WHERE id = ? AND ended_at IS NULL", now, opening, s.sessionID)
 	if err != nil {
 		return nil, ScoreState{}, err
 	}

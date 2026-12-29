@@ -195,6 +195,30 @@ node scripts/verify-m1.cjs --practice
 
 切片 28 验证了配置隔离，没有测量真实设备时延或外部模型效果。
 
+### 切片 29 本地验收记录
+
+[按所选配置主动开场 #31](https://github.com/Tao31415/ainterview/issues/31) 的状态与重试规则见 [ADR 0031](adr/0031-active-opening.md)。本地使用真实 Core、Vite 和 Chromium 161.0.8219.4，模型服务运行在回环地址，麦克风输入由 Web Audio 合成。三组脚本均使用独立临时数据目录。下表场数按每条音频通道分别计算。
+
+| 回归 | 每条通道 | 核对内容 |
+| --- | ---: | --- |
+| 默认 M1 | 8 场 | 连续练习时逐条核对 A、B 各自的首题、回答、追问、历史和评分材料。B 开口时停止首题播报。另覆盖两页控制、末句收尾、迟到结果、重启和仅听首题 |
+| `--practice` | 2 场 | 甲乙两套配置分别开场，核对首题提示词、后续上下文、编辑切换、重启、历史、评分与重评 |
+| `--opening` | 5 场 | 空白首题原场重试、五项通过后仅文字开始、自动开麦被拒、TTS 和浏览器播放分别失败后重试、自然播完、播放中刷新、文字打断播报与生成。前三场没有回答，评分调用为零 |
+
+Opus 与 PCM 共 30 场通过。Go 全部 9 包通过 20 轮随机顺序竞态测试，transport 种子为 `1798536061764327000`。另用写锁复现了首题提交失败，释放锁后同场重试，历史仅有一条成功提交的首题。旧客户端及旧会话不会自动开场。播放完成以浏览器解码和音频队列自然结束为准，物理设备、外部模型效果和实际提速仍待测。
+
+在仓库根目录按 M1 的说明准备 Playwright，复测以下项目。
+
+```sh
+(cd core && go test -race -shuffle=on -count=20 ./... && go vet ./... && go build ./...)
+(cd core && go test -race -shuffle=on -count=100 -run '^TestOpening' ./internal/storage ./internal/transport)
+(cd ui && node_modules/.bin/biome check . && node_modules/.bin/tsc -b && node_modules/.bin/vite build)
+ui/node_modules/.bin/biome check --config-path=ui scripts/verify-m1.cjs
+node scripts/verify-m1.cjs --opening
+node scripts/verify-m1.cjs --practice
+node scripts/verify-m1.cjs
+```
+
 ## M3　回听与数据管理
 
 - 按[实际提出的问题](adr/0028-practice-by-asked-question.md)组织回答，将连续多段转录和文字补充归入同一题，临场追问单列。归属不明时由练习者确认。面试官保留文字，练习者可逐段回听自己的原声。

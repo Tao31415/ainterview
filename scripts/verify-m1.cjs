@@ -35,7 +35,14 @@ function gate() {
 }
 
 function provider() {
-  const state = { asr: [], scores: [], replies: [], prompts: [] };
+  const state = {
+    asr: [],
+    scores: [],
+    replies: [],
+    prompts: [],
+    openings: [],
+    speech: [],
+  };
   const server = http.createServer(async (req, res) => {
     const buffers = [];
     for await (const chunk of req) buffers.push(chunk);
@@ -60,7 +67,14 @@ function provider() {
       return;
     }
     if (req.url === "/v1/audio/speech") {
-      const audio = Buffer.alloc(24000 * 2 * 3);
+      const input = JSON.parse(body).input;
+      if (input !== "你好") {
+        state.speech.push(input);
+        if (state.rejectSpeech) return res.writeHead(400).end();
+      }
+      const audio = Buffer.alloc(
+        24000 * 2 * (input.startsWith("首题") ? 1.4 : 3),
+      );
       for (let i = 0; i < audio.length / 2; i++)
         audio.writeInt16LE(Math.round(1400 * Math.sin(i * 0.13)), i * 2);
       res.writeHead(200, { "Content-Type": "audio/pcm" }).end(audio);
@@ -75,6 +89,13 @@ function provider() {
       const result = gate();
       state.scores.push({ model, turns, system, ...result });
       content = JSON.stringify(await result.promise);
+    } else if (!turns.length) {
+      const index = state.openings.length + 1;
+      content = state.emptyOpening
+        ? "  "
+        : `首题 ${index} · ${system.includes("second interviewer") ? "乙" : "甲"}`;
+      state.openings.push({ system, content });
+      if (state.holdOpening) await state.holdOpening.promise;
     } else if (!system.includes("Reply with OK")) {
       state.replies.push(turns);
       state.prompts.push(system);
@@ -97,6 +118,8 @@ function simulatedDevices() {
   const start = AudioBufferSourceNode.prototype.start;
   const stop = AudioBufferSourceNode.prototype.stop;
   AudioBufferSourceNode.prototype.start = function (...args) {
+    if (window.failPlayback)
+      throw new DOMException("blocked", "NotAllowedError");
     window.liveSources.add(this);
     this.addEventListener("ended", () => window.liveSources.delete(this));
     return start.apply(this, args);
@@ -206,6 +229,158 @@ async function stop(child) {
   }
 }
 
+async function verifyOpening(p, state, history, detail) {
+  const transcript = p.getByTestId("transcript");
+  const status = p.getByTestId("opening");
+  const currentID = () =>
+    p.getByTestId("active-practice").getAttribute("data-session");
+  assert.deepEqual(await history(), []);
+  assert.equal(state.openings.length, 0);
+  state.emptyOpening = true;
+  await click(p, "开始会话");
+  await visible(status, "未返回首题");
+  const id = await currentID();
+  assert.ok(id);
+  assert.ok(await button(p, "发送").isDisabled());
+  assert.ok(await button(p, "开启麦克风").isDisabled());
+  assert.equal(await transcript.innerText(), "（暂无对话）");
+  state.emptyOpening = false;
+  await click(p, "重试开场");
+  await visible(transcript, "首题 2 · 甲");
+  assert.equal(await currentID(), id);
+  assert.deepEqual(state.speech, []);
+  await click(p, "结束会话");
+  await visible(p.getByTestId("current-score"), "无需评分");
+  assert.deepEqual(
+    (await detail(id)).messages.map((x) => x.text),
+    ["首题 2 · 甲"],
+  );
+  await p.evaluate(() => {
+    window.allowed = true;
+  });
+  for (const kind of ["mic", "playback", "asr", "tts"]) await check(p, kind);
+  const tracks = await p.evaluate(() => window.tracks.length);
+  await click(p, "仅文字开始");
+  await visible(transcript, "首题 3 · 甲");
+  assert.equal(await p.evaluate(() => window.tracks.length), tracks);
+  assert.deepEqual(state.speech, []);
+  await click(p, "结束会话");
+  await visible(p, "空闲");
+  state.rejectSpeech = true;
+  await p.evaluate(() => {
+    window.allowed = false;
+  });
+  await click(p, "开始会话");
+  await visible(status, "语音合成失败");
+  await visible(p, "麦克风权限被拒绝");
+  const voiceID = await currentID();
+  await visible(transcript, "首题 4 · 甲");
+  assert.ok(await button(p, "发送").isEnabled());
+  state.rejectSpeech = false;
+  await p.evaluate(() => {
+    window.failPlayback = true;
+  });
+  await click(p, "重试播报");
+  await visible(status, "浏览器播放失败");
+  await p.evaluate(() => {
+    window.failPlayback = false;
+  });
+  await click(p, "重试播报");
+  await p.waitForFunction(() => window.liveSources.size > 0);
+  await visible(status, "播报中");
+  await visible(status, "播报完成");
+  assert.equal(await p.evaluate(() => window.liveSources.size), 0);
+  assert.equal(await currentID(), voiceID);
+  assert.deepEqual(state.speech, Array(3).fill("首题 4 · 甲"));
+  await click(p, "开始会话");
+  await p.reload();
+  await visible(p, "进行中 · 控制页");
+  await visible(transcript, "首题 4 · 甲");
+  await click(p, "结束会话");
+  await visible(p, "空闲");
+  assert.equal(state.openings.length, 4);
+  assert.equal(state.speech.length, 3);
+  assert.deepEqual(
+    (await detail(voiceID)).messages.map((x) => x.text),
+    ["首题 4 · 甲"],
+  );
+  assert.equal(state.scores.length, 0);
+  assert.equal((await history()).length, 3);
+
+  // Disconnect after playback has begun. Reload must not re-open the mic
+  // or replay this question. An explicit audio retry can be interrupted.
+  await p.evaluate(() => {
+    window.allowed = true;
+  });
+  for (const kind of ["llm", "mic", "playback", "asr", "tts"])
+    await check(p, kind);
+  await click(p, "开始会话");
+  const question = await expectOpening(p, state, 5);
+  const interrupted = await currentID();
+  await p.waitForFunction(() => window.liveSources.size > 0);
+  await p.reload();
+  await visible(status, "播报中断");
+  assert.equal(await currentID(), interrupted);
+  assert.equal(
+    await p.evaluate(() => window.liveSources.size + window.tracks.length),
+    0,
+  );
+  assert.equal(state.speech.length, 4);
+  await click(p, "重试播报");
+  await p.waitForFunction(() => window.liveSources.size > 0);
+  await answer(p, "文字打断");
+  assert.ok(
+    await p.evaluate(() => window.stops > 0 && !window.liveSources.size),
+  );
+  await click(p, "开始会话");
+  await click(p, "结束会话");
+  await wait(() => state.scores.length === 1, "typed interruption");
+  assert.deepEqual(state.scores[0].turns, [
+    question,
+    "文字打断",
+    "追问 文字打断",
+  ]);
+  assert.equal(state.speech.length, 5);
+  state.scores[0].release({
+    overall: 85,
+    dimensions: [{ name: "depth", score: 85 }],
+  });
+  await visible(p, "空闲");
+
+  // The model is still generating. A text answer must not have to wait.
+  await check(p, "llm");
+  state.holdOpening = gate();
+  await click(p, "开始会话");
+  await wait(() => state.openings.length === 6, "held opening");
+  assert.ok(await button(p, "开场中").isDisabled());
+  await answer(p, "先说一句");
+  await visible(status, "已跳过首题");
+  state.holdOpening.release();
+  await click(p, "结束会话");
+  await wait(() => state.scores.length === 2, "skipped question");
+  assert.deepEqual(state.scores[1].turns, ["先说一句", "追问 先说一句"]);
+  state.scores[1].release({
+    overall: 86,
+    dimensions: [{ name: "depth", score: 86 }],
+  });
+  assert.equal((await history()).length, 5);
+}
+
+async function expectOpening(p, state, number, label = "甲") {
+  const question = `首题 ${number} · ${label}`;
+  await visible(p.getByTestId("transcript"), question);
+  assert.equal(state.openings.length, number);
+  const prompt = state.openings[number - 1].system;
+  assert.match(
+    prompt,
+    label === "甲" ? /original interviewer/ : /second interviewer/,
+  );
+  assert.ok(
+    prompt.endsWith(label === "甲" ? "original question" : "second question"),
+  );
+  return question;
+}
+
 async function verifyPractice(p, state, history, detail, row, restart) {
   const panel = p.getByTestId("practice-config");
   const selection = panel.getByLabel("当前练习配置");
@@ -221,6 +396,7 @@ async function verifyPractice(p, state, history, detail, row, restart) {
     await p.getByTestId("active-practice").innerText(),
     "本场配置 · 甲",
   );
+  const firstQuestion = await expectOpening(p, state, 1);
   await answer(p, "A1");
   await name.fill("");
   await savePractice(p, "PUT", 400);
@@ -263,7 +439,13 @@ async function verifyPractice(p, state, history, detail, row, restart) {
   await click(p, "结束会话");
   await wait(() => state.scores.length === 1, "A evaluation");
   const first = state.scores[0];
-  assert.deepEqual(first.turns, ["A1", "追问 A1", "A2", "追问 A2"]);
+  assert.deepEqual(first.turns, [
+    firstQuestion,
+    "A1",
+    "追问 A1",
+    "A2",
+    "追问 A2",
+  ]);
   assert.equal(state.prompts[0], state.prompts[1]);
   assert.match(state.prompts[1], /original interviewer/);
   assert.match(state.prompts[1], /original question/);
@@ -277,6 +459,7 @@ async function verifyPractice(p, state, history, detail, row, restart) {
     await p.getByTestId("active-practice").innerText(),
     "本场配置 · 乙",
   );
+  const nextQuestion = await expectOpening(p, state, 2, "乙");
   await answer(p, "B1");
   await click(p, "结束会话");
   await wait(() => state.scores.length === 2, "B evaluation");
@@ -285,7 +468,7 @@ async function verifyPractice(p, state, history, detail, row, restart) {
   assert.match(state.prompts[2], /second question/);
   assert.match(last.system, /second criteria/);
   assert.doesNotMatch(last.system, /edited|original/);
-  assert.deepEqual(last.turns, ["B1", "追问 B1"]);
+  assert.deepEqual(last.turns, [nextQuestion, "B1", "追问 B1"]);
   last.release({ overall: 92, dimensions: [{ name: "clarity", score: 92 }] });
   await visible(p.getByTestId("current-score"), "总分：92.0");
   await selection.selectOption(original);
@@ -411,6 +594,16 @@ async function verify(browser, mode) {
       mode === "pcm" ? "PCM" : "Opus",
     );
     await prepare(p, `http://${host}:${server.address().port}/v1`);
+    if (process.argv.includes("--opening")) {
+      await verifyOpening(p, state, history, detail);
+      assert.deepEqual(errors, []);
+      console.log(
+        "PASS",
+        mode,
+        "opening retry, text override, denied mic, TTS and playback retries, natural end, reload, no scoring, mid-play disconnect, text interruptions",
+      );
+      return;
+    }
     if (process.argv.includes("--practice")) {
       await verifyPractice(p, state, history, detail, row, async () => {
         await stop(core);
@@ -446,6 +639,7 @@ async function verify(browser, mode) {
       await check(p, "llm");
       await click(p, "开始会话");
       await visible(p, "进行中 · 控制页");
+      const questionA = await expectOpening(p, state, count + 1);
       await click(other, "开始会话");
       await visible(other, "进行中 · 只读");
       assert.ok(await button(other, "结束会话").isDisabled());
@@ -493,7 +687,7 @@ async function verify(browser, mode) {
       const first = state.scores[before];
       assert.equal(first.model, "original");
       assert.ok(first.system.includes("original criteria"));
-      const expected = [a, `追问 ${a}`, spoken, `追问 ${spoken}`];
+      const expected = [questionA, a, `追问 ${a}`, spoken, `追问 ${spoken}`];
       if (timing !== "timeout") expected.push(`${a}末句`);
       assert.deepEqual(first.turns, expected);
       const A = (await history())[0].session_id;
@@ -507,20 +701,35 @@ async function verify(browser, mode) {
       await click(p, "开始会话");
       await visible(p, "进行中 · 控制页");
       if (timing === "timeout") last.release("late A");
-      await microphone(p);
+      const questionB = await expectOpening(p, state, count + 2);
+      await p.waitForFunction(
+        () =>
+          window.liveSources.size > 0 &&
+          window.tracks.some((t) => t.readyState === "live"),
+      );
+      await visible(p.getByTestId("opening"), "播报中");
+      const stoppedBefore = await p.evaluate(() => window.stops);
       await voice(p, state, b);
+      assert.ok(
+        await p.evaluate((n) => window.stops > n, stoppedBefore),
+        "barge-in must stop the opening",
+      );
+      assert.doesNotMatch(
+        await p.getByTestId("transcript").innerText(),
+        /A-|已触发|late A/,
+      );
       await click(p, "关闭麦克风");
       await answer(p, `${b}文字`);
       await click(p, "结束会话");
       await wait(() => state.scores.length === before + 2, "B evaluation");
       const second = state.scores[before + 1];
-      const bTurns = [b, `追问 ${b}`, `${b}文字`, `追问 ${b}文字`];
+      const bTurns = [questionB, b, `追问 ${b}`, `${b}文字`, `追问 ${b}文字`];
       assert.deepEqual(second.turns, bTurns);
       assert.deepEqual(state.replies.slice(-4), [
-        [a],
-        [a, `追问 ${a}`, spoken],
-        [b],
-        [b, `追问 ${b}`, `${b}文字`],
+        [questionA, a],
+        [questionA, a, `追问 ${a}`, spoken],
+        [questionB, b],
+        [questionB, b, `追问 ${b}`, `${b}文字`],
       ]);
       second.release(result(100));
       const B = (await history())[0].session_id;
@@ -596,6 +805,7 @@ async function verify(browser, mode) {
     await check(p, "llm");
     await click(p, "开始会话");
     await visible(p, "进行中 · 控制页");
+    await expectOpening(p, state, 7);
     await answer(p, "interrupted");
     await click(p, "结束会话");
     await wait(() => state.scores.length === 9, "interrupted evaluation");
@@ -611,6 +821,7 @@ async function verify(browser, mode) {
     await check(p, "llm");
     await click(p, "开始会话");
     await visible(p, "进行中 · 控制页");
+    const finalQuestion = await expectOpening(p, state, 8);
     const draft = p.getByPlaceholder("输入消息…");
     await draft.fill("still active");
     await click(p, "重试评分");
@@ -621,7 +832,10 @@ async function verify(browser, mode) {
     assert.equal(await draft.inputValue(), "still active");
     await visible(p, "进行中 · 控制页");
     assert.ok(await button(p, "发送").isEnabled());
-    assert.equal(await p.getByTestId("transcript").innerText(), "（暂无对话）");
+    assert.deepEqual(
+      await p.getByTestId("transcript").locator(".turn-text").allInnerTexts(),
+      [finalQuestion],
+    );
     await visible(p.getByTestId("check-llm"), "可用");
     assert.equal(await p.getByTestId("audio-error").count(), 0);
     await click(p, "关闭历史详情");
@@ -633,9 +847,10 @@ async function verify(browser, mode) {
     console.log(
       "PASS",
       mode,
-      "restart during scoring, retry during next session, unsent draft, empty session",
+      "restart during scoring, retry during next session, unsent draft, interviewer-only session",
     );
   } finally {
+    state.holdOpening?.release();
     state.recognition?.release("");
     for (const entry of state.scores) entry.release({});
     await ctx.close();
