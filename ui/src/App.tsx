@@ -5,6 +5,7 @@ import {
   type Envelope,
   type Finalization,
   type Opening,
+  type ReplyState,
   type SessionSnapshotData,
   type SessionStatusData,
   useTransport,
@@ -15,6 +16,8 @@ import { FinalizationNotice } from "./FinalizationNotice";
 import { Readiness, deviceError, useReadiness } from "./Readiness";
 import { ScorePanel, useScoreUpdates } from "./ScorePanel";
 import { openingLabel, openingPlayer } from "./opening";
+
+import { replyLabel, replyPlayer } from "./reply";
 
 interface Turn {
   id: number;
@@ -51,6 +54,12 @@ export default function App() {
   const [opening, setOpening] = useState<Opening>();
   const openingRef = useRef<Opening | undefined>(undefined);
   const player = useRef<ReturnType<typeof openingPlayer> | null>(null);
+  const framed = useRef(false);
+  const replyID = useRef(0);
+  const playback = useRef<ReturnType<typeof replyPlayer> | null>(null);
+  const playbackOnly = useRef<AudioPipe | null>(null);
+  const [reply, setReply] = useState<ReplyState>();
+  const [mode, setMode] = useState("whole");
   const enableMicOnStart = useRef(false);
   const [control, setControl] = useState(false);
   const scores = useScoreUpdates();
@@ -70,10 +79,13 @@ export default function App() {
     onBinary(data) {
       if (!activeRef.current) return;
       if (player.current) player.current.play(data);
+      else if (framed.current) playback.current?.play(data);
       else audioPipeRef.current?.play(data);
     },
     onDisconnect() {
       readiness.disconnect();
+      framed.current = false;
+      clearReply();
       activeRef.current = false;
       stopOpening();
       setControl(false);
@@ -83,11 +95,56 @@ export default function App() {
 
   useEffect(
     () => () => {
+      playback.current?.stop();
+      playbackOnly.current?.stop();
       audioPipeRef.current?.stop();
       player.current?.stop();
     },
     [],
   );
+
+  function stopReply() {
+    playback.current?.stop();
+    playback.current = null;
+    playbackOnly.current?.stop();
+    playbackOnly.current = null;
+  }
+
+  function clearReply() {
+    stopReply();
+    replyID.current = 0;
+    setReply(undefined);
+  }
+
+  function startReply(id: number, from: number) {
+    stopReply();
+    // An explicit resume after reloading the control page needs no mic.
+    if (!audioPipeRef.current)
+      playbackOnly.current = createAudioPipe(
+        () => {},
+        () => playback.current?.stop(),
+      );
+    const pipe = audioPipeRef.current ?? playbackOnly.current;
+    if (pipe)
+      playback.current = replyPlayer(sessionRef.current, id, from, pipe, send);
+  }
+
+  function resumeAudio() {
+    if (
+      !activeRef.current ||
+      !reply?.resume_from ||
+      reply.result !== "resumable" ||
+      reply.reply_id !== replyID.current
+    )
+      return;
+    const { session_id, reply_id, resume_from, attempt } = reply;
+    startReply(reply_id, resume_from);
+    setReply({ ...reply, result: "sending" });
+    send({
+      type: "audio.resume",
+      data: { session_id, reply_id, resume_from, attempt },
+    });
+  }
 
   function stopOpening() {
     enableMicOnStart.current = false;
@@ -184,9 +241,15 @@ export default function App() {
   async function startAudio() {
     if (!activeRef.current || audioPipeRef.current) return;
     setAudioError(null);
-    const pipe = createAudioPipe((data) => {
-      if (activeRef.current && audioPipeRef.current === pipe) sendBinary(data);
-    });
+    const pipe = createAudioPipe(
+      (data) => {
+        if (activeRef.current && audioPipeRef.current === pipe)
+          sendBinary(data);
+      },
+      () => {
+        if (audioPipeRef.current === pipe) playback.current?.stop();
+      },
+    );
     audioPipeRef.current = pipe;
     setMicOn(true);
     try {
@@ -200,6 +263,7 @@ export default function App() {
   }
 
   function stopAudio() {
+    stopReply();
     audioPipeRef.current?.stop();
     audioPipeRef.current = null;
     setMicOn(false);
@@ -214,6 +278,8 @@ export default function App() {
       openingRef.current?.text !== "failed"
     ) {
       player.current?.stop();
+      clearReply();
+      audioPipeRef.current?.stopPlayback();
       send({
         type: "chat.send",
         data: { text, text_only: !audioPipeRef.current },
@@ -225,6 +291,7 @@ export default function App() {
   function endSession() {
     if (!activeRef.current) return;
     activeRef.current = false;
+    clearReply();
     stopOpening();
     stopAudio();
     endingRef.current = sessionRef.current;
@@ -248,6 +315,8 @@ export default function App() {
     isControl: boolean,
   ) {
     const active = data.status === "active" && isControl;
+    clearReply();
+    setMode(data.playback_mode ?? "whole");
     if (!active || data.session_id !== sessionRef.current) {
       stopAudio();
       setAudioError(null);
@@ -271,6 +340,11 @@ export default function App() {
   // Process control and binary frames in arrival order. React may batch the
   // render, so the session and playback gates must change synchronously.
   function receiveEvent(env: Envelope) {
+    if (env.type === "hello") {
+      framed.current =
+        (env.data as { reply_audio?: number } | undefined)?.reply_audio === 1;
+      return;
+    }
     if (env.type === "provider.result") {
       readiness.receive(env.data);
       return;
@@ -286,6 +360,18 @@ export default function App() {
         })),
         data.control,
       );
+      if (data.reply && activeRef.current && framed.current) {
+        replyID.current = data.reply.reply_id ?? 0;
+        setReply(data.reply);
+        if (data.reply.partial) {
+          const turn = {
+            id: ++turnIdRef.current,
+            role: "assistant",
+            text: data.reply.partial,
+          };
+          setTranscript((prev) => [...prev, turn]);
+        }
+      }
       applyOpening(data, true);
       setEvents([env]);
       return;
@@ -328,6 +414,7 @@ export default function App() {
     const data = env.data as
       | {
           session_id?: string;
+          reply_id?: number;
           text?: string;
           message?: string;
           kind?: string;
@@ -351,10 +438,37 @@ export default function App() {
       return;
     }
     if (data?.session_id && data.session_id !== sessionRef.current) return;
+    if (
+      data?.reply_id &&
+      env.type !== "chat.accepted" &&
+      env.type !== "asr.result" &&
+      data.reply_id !== replyID.current
+    )
+      return;
     setEvents((prev) => [...prev, env]);
     switch (env.type) {
+      case "audio.segment.end":
+        playback.current?.end((env.data as ReplyState).segment_index);
+        break;
+      case "audio.reply.end":
+      case "audio.reply.status": {
+        if (!activeRef.current || !data?.reply_id) break;
+        const state = env.data as ReplyState;
+        setReply(state);
+        if (!["sending", "sent", "waiting"].includes(state.result)) stopReply();
+        break;
+      }
       case "chat.accepted":
       case "asr.result": {
+        clearReply();
+        replyID.current = data?.reply_id ?? 0;
+        if (
+          activeRef.current &&
+          framed.current &&
+          replyID.current &&
+          audioPipeRef.current
+        )
+          startReply(replyID.current, 1);
         setBudgetError(null);
         const text = data?.text;
         if (text) {
@@ -377,6 +491,7 @@ export default function App() {
         break;
       }
       case "barge-in":
+        clearReply();
         player.current?.stop();
         audioPipeRef.current?.stopPlayback();
         break;
@@ -394,6 +509,7 @@ export default function App() {
           );
         }
         activeRef.current = false;
+        clearReply();
         stopOpening();
         openingRef.current = undefined;
         setOpening(undefined);
@@ -502,6 +618,14 @@ export default function App() {
                 本场配置 · {sessionPractice}
               </p>
             )}
+            {sessionStatus === "active" && (
+              <p className="hint" data-testid="playback-mode">
+                本场回复 ·{" "}
+                {mode === "sentence" && framed.current
+                  ? "短句合成"
+                  : "整段合成"}
+              </p>
+            )}
             <p className="hint" aria-live="polite">
               {!connected || !health.isSuccess
                 ? "等待连接 Core…"
@@ -587,6 +711,21 @@ export default function App() {
                 {audioError}
               </p>
             ) : null}
+
+            {active && reply && replyLabel(reply) && (
+              <div
+                className="note"
+                aria-live="polite"
+                data-testid="reply-playback"
+              >
+                <span>{replyLabel(reply)}</span>
+                {reply.result === "resumable" && reply.resume_from && (
+                  <button type="button" onClick={resumeAudio}>
+                    从未播放段继续
+                  </button>
+                )}
+              </div>
+            )}
 
             <div className="chat-entry">
               <input

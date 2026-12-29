@@ -48,7 +48,7 @@ async function savePractice(p, method, status = method === "PUT" ? 200 : 201) {
   if (response.ok()) return response.json();
 }
 
-async function prepare(p, url) {
+async function prepare(p, url, playback = "whole") {
   await p.getByTestId("config").waitFor();
   for (const key of ["llm", "asr", "tts"]) {
     const block = p.getByTestId(`config-${key}`);
@@ -59,6 +59,9 @@ async function prepare(p, url) {
     await block.getByLabel("Model", { exact: true }).fill("original");
     if (key === "tts") await block.getByLabel("Voice").fill("local");
   }
+  const selector = p.getByLabel("回复播报方式");
+  assert.equal(await selector.inputValue(), "whole");
+  if (playback !== "whole") await selector.selectOption(playback);
   const panel = p.getByTestId("practice-config");
   await panel.getByLabel("当前练习配置").waitFor();
   await panel.getByLabel("配置名称").fill("甲");
@@ -152,7 +155,11 @@ async function exercise(browser, scratch, mode, suite) {
       p.getByTestId("audio-format"),
       mode === "pcm" ? "PCM" : "Opus",
     );
-    await prepare(p, `http://${host}:${server.address().port}/v1`);
+    await prepare(
+      p,
+      `http://${host}:${server.address().port}/v1`,
+      suite.playback,
+    );
     const restart = async (onStop) => {
       await stop(core);
       onStop?.();

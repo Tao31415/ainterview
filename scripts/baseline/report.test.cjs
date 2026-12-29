@@ -168,3 +168,98 @@ test("missing or inverted observations cannot turn into zeroes or negative laten
   assert.ok(s.turns[3].issues.includes("overlap"));
   assert.equal(s.invalid, 3);
 });
+
+const { compare } = require("./report.cjs");
+const paired = () =>
+  structuredClone(require("../../docs/measurements/paired-playback.json"));
+
+test("paired observations preserve the five samples, including the failed fallback", () => {
+  const d = paired();
+  d.summary = { whole: [], sentence: [] };
+  const result = compare(d);
+  for (const i of [0, 1]) {
+    const a = result.whole[i];
+    const b = result.sentence[i];
+    assert.deepEqual(
+      result.changes[i].requests,
+      Array(3).fill([0, 0, 29, 0, 1]).flat(),
+    );
+    assert.deepEqual(
+      [a.invalid, b.invalid, a.requests, b.requests],
+      [0, 0, 15, 105],
+    );
+    for (const s of [a, b]) {
+      assert.deepEqual(
+        [s.success, s.failed, s.wait.n, s.interrupt.n],
+        [12, 3, 12, 3],
+      );
+      assert.deepEqual(
+        [s.falseInterrupt, s.missed, s.early, s.resumed],
+        [0, 0, 0, 0],
+      );
+    }
+    for (const t of b.turns.filter((t) => t.sample === "long"))
+      assert.ok(t.firstPlayMs < t.generatedMs);
+  }
+});
+
+test("reject unpaired device, browser, provider, or group count", () => {
+  for (const prop of ["browser", "device", "vad", "models"]) {
+    const d = paired();
+    const c = d.sentence.channels[0];
+    c[prop] =
+      typeof c[prop] === "object" ? { ...c[prop], changed: true } : "changed";
+    assert.throws(() => compare(d), /环境/);
+  }
+  const d = paired();
+  for (const c of d.sentence.channels) c.groups.pop();
+  assert.throws(() => compare(d), /组数/);
+});
+
+test("a missing segment, early acknowledgement or late first sound invalidates the long turn", () => {
+  for (const [kind, issue] of [
+    ["audio.segment.end", "segment_order"],
+    ["audio.playback", "confirmation"],
+    ["late", "late_first_sentence"],
+    ["request", "synthesis"],
+  ]) {
+    const data = paired();
+    const group = data.sentence.channels[0].groups[0];
+    const turn = group.turns[2];
+    const index = group.events.findIndex(
+      (e) => e.kind === kind && e.index === 2,
+    );
+    if (kind === "late") turn.generated[0] = turn.requests[0].at + 30;
+    else if (kind === "request") turn.requests[1].matches = false;
+    else if (kind === "audio.playback")
+      group.events[index].at = group.events.find(
+        (e) => e.kind === "audio.segment.end" && e.index === 2,
+      ).at;
+    else group.events.splice(index, 1);
+    const item = compare(data).sentence[0].turns[2];
+    assert.ok(item.issues.includes(issue), kind);
+    assert.equal(item.waitMs, null);
+  }
+});
+
+test("unknown interruptions must not be marked ready, failures must include exactly one fallback", () => {
+  const data = paired();
+  const group = data.sentence.channels[1].groups[0];
+  group.events.find((e) => e.result === "unknown").result = "ready";
+  group.events.find((e) => e.fallback).fallback = false;
+  const turns = compare(data).sentence[1].turns;
+  assert.ok(turns[3].issues.includes("interrupted_segment"));
+  assert.ok(turns[4].issues.includes("fallback"));
+});
+
+test("llm.done cannot split one segment, but a packet after segment.end is invalid", () => {
+  const d = paired();
+  const g = d.sentence.channels[0].groups[0];
+  const start = g.events.findIndex((e) => e.kind === "packet");
+  const copy = { ...g.events[start] };
+  g.events.splice(start + 1, 0, copy);
+  assert.equal(compare(d).sentence[0].invalid, 0);
+  const end = g.events.findIndex((e) => e.kind === "audio.segment.end");
+  g.events.splice(end + 1, 0, copy);
+  assert.ok(compare(d).sentence[0].turns[0].issues.includes("segment_order"));
+});

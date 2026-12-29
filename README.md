@@ -81,6 +81,15 @@ Core 的 `GET /practice-configs` 和 `POST /practice-configs` 分别列出和创
 
 断线恢复：UI 的 WebSocket 断开后自动重连（退避至 10s）；Core 在每个新连接 `hello` 后下发 `session.snapshot`（含 `control` 控制权标记），UI 据此恢复当前或最近会话的转录和状态，并按会话编号从 `/sessions/{id}` 读取已结束场次的评分。Core 重启后，进行中的会话按快照恢复控制权。已经进入收尾的会话会从恢复文件继续保存，未返回的识别标为缺失，不再开放发言。
 
+### 提前听到回复
+
+在「模型与语音 → 语音合成」选择「回复播报方式」，保存后从下一场生效。当前会话在刷新或 Core 重启后仍用原来的设置。主动开场始终整段播报。
+
+- **整段合成**（默认，`tts.playback_mode: whole`）等全文生成完再请求一次合成。
+- **短句合成**（`tts.playback_mode: sentence`）可以在后文生成期间播报第一句。每个短句单独请求合成，可能增加费用和句间停顿。开口或发文字都能打断。
+
+首句合成失败且尚未发出音频时，Core 会等全文完成，再尝试一次整段合成。已经播过一部分时，如果前面的段落都已确认播完，后面的段落还没发出音频，可点「从未播放段继续」。刷新后同一场仍可手动续播，无需开麦。播放边界不明或 Core 重启时，请阅读文字继续作答。详见[短句合成与续播规则](docs/adr/0034-sentence-playback.md)。
+
 ### 长会话追问
 
 如果练习有重要限制，建议在第一条非空回答里直接说明，例如「这套系统必须完全离线部署」。会话变长后，Core 保留近期原文，并从首条回答中优先摘录明确限制供后续追问。识别依赖关键词，隐含条件可能遗漏。刷新或重启后可以继续本场，下一场独立开始。
@@ -93,6 +102,8 @@ Core 的 `GET /practice-configs` 和 `POST /practice-configs` 分别列出和创
 预算明细、提取规则和恢复边界见 [ADR 0032](docs/adr/0032-bounded-interview-context.md)。
 
 ### 测量整段合成的等待与打断
+
+要对比两种播报方式，运行 `node scripts/measure-baseline.cjs --compare`。用 `node scripts/measure-baseline.cjs --report docs/measurements/paired-playback.json` 可以离线复算[切片 32 的对照数据](docs/roadmap.md#切片-32-短句合成与-m2-验收)，查看各轮请求增量和两条通道的等待分布。
 
 在仓库根目录执行 `node scripts/measure-baseline.cjs --report docs/measurements/whole-utterance.json` 可离线复算随仓库提供的样本，仅依赖 Node.js。输出分别列出 Opus 和 PCM 的等待、判停、打断、失败轮次与合成请求数。
 

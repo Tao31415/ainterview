@@ -421,3 +421,43 @@ func TestTransportRestartKeepsOneControllerAndIdleAfterEnd(t *testing.T) {
 		t.Fatalf("expected idle end rejection, got %+v", env)
 	}
 }
+
+func TestPlaybackModeIsFrozenAtStart(t *testing.T) {
+	f := newControlFixture(t)
+	defer f.closeStore()
+	c := NewConversation(session.NewSession(0), f.store)
+	s := NewServer(&model.Providers{}, c, interview.Constraint{}, nil, testVADConfig(), 24000)
+	srv := httptest.NewServer(http.HandlerFunc(s.Handle))
+	defer srv.Close()
+	url := "ws" + strings.TrimPrefix(srv.URL, "http")
+	conn, _ := dialControl(t, url)
+	c.SetPlaybackMode("sentence")
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+	start := expectEvent(t, conn, FrameSessionStatus)
+	id := sessionIDOf(t, start)
+	if start.Data.(map[string]any)["playback_mode"] != "sentence" {
+		t.Fatal(start)
+	}
+	c.SetPlaybackMode("whole")
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+	if got := expectEvent(t, conn, FrameSessionStatus); got.Data.(map[string]any)["playback_mode"] != "sentence" {
+		t.Fatal(got)
+	}
+	_ = conn.Close(websocket.StatusNormalClosure, "")
+	srv.Close()
+	f.closeStore()
+	f.openStore(t)
+	next, snapshot := dialControl(t, f.server(t, nil))
+	if snapshot.SessionID != id || snapshot.PlaybackMode != "sentence" {
+		t.Fatal(snapshot)
+	}
+	sendEnvelope(t, next, Envelope{Type: FrameSessionEnd})
+	expectEvent(t, next, FrameSessionIdle)
+	sendEnvelope(t, next, Envelope{Type: FrameSessionStart})
+	if got := expectEvent(t, next, FrameSessionStatus); got.Data.(map[string]any)["playback_mode"] != "whole" {
+		t.Fatal(got)
+	}
+	if mode, err := f.store.PlaybackMode(id); err != nil || mode != "sentence" {
+		t.Fatal(mode, err)
+	}
+}

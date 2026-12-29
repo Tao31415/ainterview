@@ -64,7 +64,12 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 	defer s.Conversation.release(ownerID)
 	log.Printf("transport: client connected %s", ownerID)
 
-	if err := writeEnvelope(ctx, conn, Envelope{Type: FrameHello}); err != nil {
+	framed := r.URL.Query().Get("reply_audio") == "1"
+	hello := Envelope{Type: FrameHello}
+	if framed {
+		hello.Data = map[string]int{"reply_audio": 1}
+	}
+	if err := writeEnvelope(ctx, conn, hello); err != nil {
 		log.Printf("transport: send hello: %v", err)
 		return
 	}
@@ -77,6 +82,7 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	v.framed = framed
 	s.checkController(ownerID)
 	s.transitions.Lock()
 	snapshot := s.snapshot(ctx, ownerID)
@@ -177,16 +183,21 @@ func (s *Conversation) broadcast(ctx context.Context, typ FrameType, status any,
 func (s *Server) snapshot(ctx context.Context, ownerID string) SessionSnapshotData {
 	status, sessionID, control := s.Conversation.attach(ctx, ownerID)
 	s.recoverLostOpening()
+	s.recoverSpeech()
 	messages := s.messages(sessionID)
 	practice := s.store.ActivePracticeConfig()
 	if status == StatusIdle && sessionID != "" {
 		practice, _, _ = s.store.SessionPracticeConfig(sessionID)
 	}
-	snapshot := SessionSnapshotData{Opening: s.store.ActiveOpening(), Status: status, SessionID: sessionID, Control: control, Messages: messages, PracticeConfig: practice}
+	snapshot := SessionSnapshotData{PlaybackMode: s.store.ActivePlaybackMode(), Opening: s.store.ActiveOpening(), Status: status, SessionID: sessionID, Control: control, Messages: messages, PracticeConfig: practice}
+	if status == StatusActive {
+		snapshot.Reply = s.replySnapshot(sessionID)
+	}
 	if s.closing != nil {
 		snapshot.Finalization = s.closing.progress()
 	} else if status == StatusIdle && sessionID != "" {
 		snapshot.Finalization, _ = s.store.Finalization(sessionID)
+		snapshot.PlaybackMode, _ = s.store.PlaybackMode(sessionID)
 		snapshot.Opening, _ = s.store.SessionOpening(sessionID)
 	}
 	return snapshot
@@ -275,7 +286,7 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 		} else {
 			v.sessionID = ""
 		}
-		status := SessionStatus{Opening: s.store.ActiveOpening(), Status: StatusActive, SessionID: claim.SessionID, Control: claim.Control, PracticeConfig: s.store.ActivePracticeConfig()}
+		status := SessionStatus{PlaybackMode: s.store.ActivePlaybackMode(), Opening: s.store.ActiveOpening(), Status: StatusActive, SessionID: claim.SessionID, Control: claim.Control, PracticeConfig: s.store.ActivePracticeConfig()}
 		_ = v.writeEnv(ctx, Envelope{Type: FrameSessionStatus, Data: status})
 		if claim.Control {
 			if hadActive && !wasController {
@@ -288,6 +299,10 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 				v.beginOpening(ctx, status.Opening)
 			}
 		}
+	case FrameAudioPlayback, FrameAudioResume:
+		s.transitions.Lock()
+		v.audioControl(ctx, env)
+		s.transitions.Unlock()
 	case FrameOpeningPlayback:
 		s.transitions.Lock()
 		v.playbackResult(env)

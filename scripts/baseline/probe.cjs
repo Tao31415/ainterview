@@ -5,21 +5,70 @@ function devices() {
   const stamp = () => performance.timeOrigin + performance.now();
   const events = [];
   let uplink = 0;
+  const record = ({ type, data }) => {
+    if (
+      ![
+        "audio.segment.end",
+        "audio.reply.end",
+        "audio.reply.status",
+        "audio.playback",
+        "audio.resume",
+        "asr.result",
+      ].includes(type)
+    )
+      return;
+    const {
+      reply_id,
+      segment_index,
+      attempt,
+      result,
+      confirmed,
+      resume_from,
+      fallback,
+      text_length,
+    } = data;
+    events.push({
+      kind: type,
+      at: stamp(),
+      reply: reply_id,
+      index: segment_index,
+      attempt,
+      result,
+      confirmed,
+      resumeFrom: resume_from,
+      fallback,
+      characters: text_length,
+    });
+  };
   const NativeSocket = window.WebSocket;
   window.WebSocket = class extends NativeSocket {
     send(data) {
       if (typeof data !== "string") uplink++;
+      else record(JSON.parse(data));
       super.send(data);
     }
     constructor(...args) {
       super(...args);
       this.addEventListener("message", ({ data }) => {
         if (typeof data !== "string") {
-          if (events.at(-1)?.kind !== "packet")
-            events.push({ kind: "packet", at: stamp() });
+          const view = new DataView(data);
+          const prev = events.at(-1);
+          if (
+            prev?.kind !== "packet" ||
+            prev.reply !== view.getUint32(0) ||
+            prev.index !== view.getUint32(4)
+          ) {
+            events.push({
+              kind: "packet",
+              at: stamp(),
+              reply: view.getUint32(0),
+              index: view.getUint32(4),
+            });
+          }
           return;
         }
         const env = JSON.parse(data);
+        record(env);
         if (env.type === "barge-in" || env.type === "llm.done")
           events.push({ kind: env.type, at: stamp() });
         if (env.type === "error")

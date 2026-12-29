@@ -7,6 +7,8 @@ type FrameType string
 
 // Control commands sent from the UI to the Core.
 const (
+	FrameAudioPlayback   FrameType = "audio.playback"
+	FrameAudioResume     FrameType = "audio.resume"
 	FrameProviderCheck   FrameType = "provider.check"
 	FrameSessionStart    FrameType = "session.start"
 	FrameOpeningPlayback FrameType = "opening.playback"
@@ -18,6 +20,9 @@ const (
 
 // Events sent from the Core to the UI.
 const (
+	FrameSegmentEnd      FrameType = "audio.segment.end"
+	FrameReplyEnd        FrameType = "audio.reply.end"
+	FrameReplyStatus     FrameType = "audio.reply.status"
 	FrameProviderResult  FrameType = "provider.result"
 	FrameOpeningAudioEnd FrameType = "opening.audio.end"
 	FrameHello           FrameType = "hello"
@@ -35,8 +40,7 @@ const (
 )
 
 // Envelope is the JSON-serializable text frame exchanged over the channel.
-// Audio is carried as binary frames and is not part of this envelope; the
-// audio frame types are reserved for a later slice.
+// Audio samples travel in separate binary frames.
 type Envelope struct {
 	Type FrameType `json:"type"`
 	Data any       `json:"data,omitempty"`
@@ -50,6 +54,7 @@ type SessionRef struct {
 // SessionStatus is the payload of a session.status or session.idle event.
 // Control tells the receiving page whether it owns the active session.
 type SessionStatus struct {
+	PlaybackMode   string                  `json:"playback_mode,omitempty"`
 	Opening        *storage.Opening        `json:"opening,omitempty"`
 	Finalization   *storage.Finalization   `json:"finalization,omitempty"`
 	PracticeConfig *storage.PracticeConfig `json:"practice_config,omitempty"`
@@ -60,6 +65,7 @@ type SessionStatus struct {
 
 // ErrorPayload is the payload of an error event.
 type ErrorPayload struct {
+	ReplyID   uint32 `json:"reply_id,omitempty"`
 	Kind      string `json:"kind,omitempty"`
 	SessionID string `json:"session_id,omitempty"`
 	Message   string `json:"message"`
@@ -73,6 +79,7 @@ type ChatSendData struct {
 
 // TurnTextData carries a persisted user input or a streamed assistant delta.
 type TurnTextData struct {
+	ReplyID   uint32 `json:"reply_id,omitempty"`
 	SessionID string `json:"session_id"`
 	Text      string `json:"text"`
 }
@@ -102,6 +109,8 @@ type SnapshotMessage struct {
 // reconnecting UI can restore session state from persisted storage. Control is
 // true only when this connection is the single controller of an active session.
 type SessionSnapshotData struct {
+	Reply          *ReplyState             `json:"reply,omitempty"`
+	PlaybackMode   string                  `json:"playback_mode,omitempty"`
 	Opening        *storage.Opening        `json:"opening,omitempty"`
 	Finalization   *storage.Finalization   `json:"finalization,omitempty"`
 	PracticeConfig *storage.PracticeConfig `json:"practice_config,omitempty"`

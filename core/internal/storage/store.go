@@ -50,18 +50,19 @@ type Score struct {
 // real-time append (ADR 0003).
 type Store struct {
 	failedWrites sync.Map // session ID -> failed ScoreState not yet writable
-	// Serialize shutdown with background finalization so a late ASR result
+	// Serialize shutdown with recording and finalization so a late ASR result
 	// cannot replace a new process's checkpoint after this store closes.
-	finalizeMu  sync.Mutex
-	closed      bool
-	db          *sql.DB
-	audioDir    string
-	sessionID   string
-	practice    *PracticeConfig
-	opening     *Opening
-	audioFile   *os.File
-	interrupted *Checkpoint
-	gaps        []MissingInput
+	finalizeMu   sync.Mutex
+	closed       bool
+	db           *sql.DB
+	audioDir     string
+	sessionID    string
+	playbackMode string
+	practice     *PracticeConfig
+	opening      *Opening
+	audioFile    *os.File
+	interrupted  *Checkpoint
+	gaps         []MissingInput
 }
 
 // NewStore opens (or creates) the SQLite database and audio directory.
@@ -160,7 +161,7 @@ CREATE TABLE IF NOT EXISTS dimension_scores (
 	}
 	// Older databases already have sessions, so add the snapshot columns
 	// individually instead of relying on CREATE TABLE IF NOT EXISTS.
-	for _, column := range []string{"practice_config_id TEXT", "practice_config TEXT", "opening TEXT"} {
+	for _, column := range []string{"practice_config_id TEXT", "practice_config TEXT", "opening TEXT", "playback_mode TEXT NOT NULL DEFAULT 'whole'", "reply_notice TEXT"} {
 		name := column[:strings.IndexByte(column, ' ')]
 		var present int
 		if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name=?`, name).Scan(&present); err != nil {
@@ -184,8 +185,8 @@ CREATE TABLE IF NOT EXISTS dimension_scores (
 func (s *Store) resumeOpenSession() error {
 	var id string
 	err := s.db.QueryRow(
-		`SELECT id FROM sessions WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1`,
-	).Scan(&id)
+		`SELECT id, playback_mode FROM sessions WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1`,
+	).Scan(&id, &s.playbackMode)
 	if err == sql.ErrNoRows {
 		return nil
 	}
@@ -235,10 +236,27 @@ func (s *Store) StartSession() (string, error) {
 // boundary. Later edits therefore cannot change an active or historical
 // session's prompt or scoring rubric.
 func (s *Store) StartSessionWithPracticeConfig(p PracticeConfig) (string, error) {
-	return s.startSession(p, nil)
+	return s.StartPractice(p, "", "whole")
 }
 
-func (s *Store) startSession(p PracticeConfig, opening *Opening) (string, error) {
+// StartPractice snapshots the playback policy in the same insert as the
+// practice and opening. Sessions predating this policy always use whole.
+func (s *Store) StartPractice(p PracticeConfig, mode, playback string) (string, error) {
+	s.finalizeMu.Lock()
+	defer s.finalizeMu.Unlock()
+	if s.closed {
+		return "", fmt.Errorf("store closed")
+	}
+	if playback != "sentence" && playback != "whole" {
+		return "", fmt.Errorf("invalid playback mode")
+	}
+	var opening *Opening
+	if mode != "" {
+		opening = &Opening{Text: "pending", Audio: "skipped", Attempt: 1}
+		if mode == "voice" {
+			opening.Audio = "idle"
+		}
+	}
 	var state any
 	if opening != nil {
 		b, err := json.Marshal(opening)
@@ -266,19 +284,22 @@ func (s *Store) startSession(p PracticeConfig, opening *Opening) (string, error)
 		return "", fmt.Errorf("open audio file: %w", err)
 	}
 	if _, err := s.db.Exec(
-		`INSERT INTO sessions (id, started_at, practice_config_id, practice_config, opening) VALUES (?, ?, ?, ?, ?)`,
-		id, time.Now().UnixMilli(), practiceID, snapshot, state,
+		`INSERT INTO sessions (id, started_at, practice_config_id, practice_config, opening, playback_mode) VALUES (?, ?, ?, ?, ?, ?)`,
+		id, time.Now().UnixMilli(), practiceID, snapshot, state, playback,
 	); err != nil {
 		_ = f.Close()
 		_ = os.Remove(path)
 		return "", fmt.Errorf("start session: %w", err)
 	}
 	s.sessionID, s.audioFile, s.practice, s.opening = id, f, practice, opening
+	s.playbackMode = playback
 	return id, nil
 }
 
 // EndSession marks the current session ended and closes its audio file.
 func (s *Store) EndSession() error {
+	s.finalizeMu.Lock()
+	defer s.finalizeMu.Unlock()
 	if s.sessionID == "" {
 		return nil
 	}
@@ -297,11 +318,34 @@ func (s *Store) clearSession() {
 		s.audioFile.Close()
 		s.audioFile = nil
 	}
+	s.playbackMode = ""
 	s.practice = nil
 	s.opening = nil
 	s.interrupted = nil
 	s.gaps = nil
 	s.sessionID = ""
+}
+
+func (s *Store) ActivePlaybackMode() string { return s.playbackMode }
+
+// PlaybackMode reads the policy even after the session has ended.
+func (s *Store) PlaybackMode(id string) (string, error) {
+	var mode string
+	err := s.db.QueryRow("SELECT playback_mode FROM sessions WHERE id=?", id).Scan(&mode)
+	return mode, err
+}
+
+// SaveReplyNotice persists only an interruption reason and any incomplete
+// text. A restarted process never has an actionable resume index or audio job.
+func (s *Store) SaveReplyNotice(id, notice string) error {
+	_, err := s.db.Exec("UPDATE sessions SET reply_notice=NULLIF(?1, '') WHERE id=?2 AND reply_notice IS NOT NULLIF(?1, '')", notice, id)
+	return err
+}
+
+func (s *Store) ReplyNotice(id string) (string, error) {
+	var notice sql.NullString
+	err := s.db.QueryRow("SELECT reply_notice FROM sessions WHERE id=?", id).Scan(&notice)
+	return notice.String, err
 }
 
 // SessionID returns the ID of the active session, or "" if none.
@@ -353,6 +397,8 @@ func (s *Store) SaveMessage(role, content string) error {
 // AppendAudio appends an uplink audio chunk to the session audio file in real
 // time.
 func (s *Store) AppendAudio(data []byte) error {
+	s.finalizeMu.Lock()
+	defer s.finalizeMu.Unlock()
 	if s.audioFile == nil {
 		return nil
 	}

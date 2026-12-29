@@ -51,6 +51,12 @@ function provider() {
     const interrupt = row?.sample === "interrupt";
     const request = {
       at: now(),
+      ordinal: (row?.requests.length ?? 0) + 1,
+      matches:
+        body.input ===
+        (row?.sample === "long"
+          ? "请举例说明。".repeat(state.playback === "sentence" ? 1 : 30)
+          : "请继续。"),
       status: failure ? 400 : 200,
       characters: Array.from(body.input).length,
     };

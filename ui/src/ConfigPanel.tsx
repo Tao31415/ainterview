@@ -10,6 +10,7 @@ interface ProviderConfig {
 }
 
 interface TTSConfig extends ProviderConfig {
+  playback_mode: "whole" | "sentence";
   voice: string;
   format: string;
   sample_rate: number;
@@ -33,6 +34,7 @@ interface ProviderDraft extends Omit<ProviderConfig, "api_key_set"> {
 }
 
 interface TTSDraft extends ProviderDraft {
+  playback_mode: "whole" | "sentence";
   voice: string;
   format: string;
   sample_rate: number;
@@ -64,6 +66,7 @@ function toConfigDraft(config: AppConfig): ConfigDraft {
       base_url: config.tts.base_url,
       model: config.tts.model,
       api_key: "",
+      playback_mode: config.tts.playback_mode ?? "whole",
       voice: config.tts.voice,
       format: config.tts.format,
       sample_rate: config.tts.sample_rate,
@@ -235,6 +238,24 @@ function ConfigEditor({ config }: { config: AppConfig }) {
           </label>
           {key === "tts" && (
             <>
+              <label>
+                回复播报方式
+                <select
+                  value={draft.tts.playback_mode}
+                  onChange={(e) =>
+                    updateSection("tts", {
+                      playback_mode:
+                        e.target.value === "sentence" ? "sentence" : "whole",
+                    })
+                  }
+                >
+                  <option value="whole">整段合成</option>
+                  <option value="sentence">短句合成</option>
+                </select>
+              </label>
+              <p className="hint">
+                下一场生效。短句可以提前起播，可能增加合成请求。首题始终整段播报。
+              </p>
               <label>
                 Voice
                 <input
