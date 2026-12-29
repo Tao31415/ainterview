@@ -1,0 +1,170 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { execFileSync } = require("node:child_process");
+const { summarize, distribution, analyzeGroup } = require("./report.cjs");
+const original = require("../../docs/measurements/whole-utterance.json");
+const sample = () => structuredClone(original.channels[0].groups[0]);
+
+test("median averages the middle pair, P95 uses nearest rank, missing is not zero", () => {
+  assert.deepEqual(distribution([null, undefined]), {
+    n: 0,
+    median: null,
+    p95: null,
+  });
+  assert.deepEqual(distribution([5, 0, 2]), { n: 3, median: 2, p95: 5 });
+  assert.deepEqual(distribution(Array.from({ length: 20 }, (_, i) => 20 - i)), {
+    n: 20,
+    median: 10.5,
+    p95: 19,
+  });
+});
+
+test("replay both channels, excluding failed turns only from latency distributions", () => {
+  const summary = summarize({ ...original, summary: [{ success: 999 }] });
+  assert.deepEqual(
+    summary.map((s) => s.mode),
+    ["opus", "pcm"],
+  );
+  for (const s of summary) {
+    assert.deepEqual(
+      [s.total, s.success, s.failed, s.invalid, s.requests],
+      [15, 12, 3, 0, 15],
+    );
+    assert.deepEqual([s.wait.n, s.endpoint.n, s.interrupt.n], [12, 12, 3]);
+    assert.deepEqual(
+      [s.falseInterrupt, s.missed, s.early, s.resumed],
+      [0, 0, 0, 0],
+    );
+    for (const t of s.turns) {
+      assert.equal(t.requests, 1);
+      if (t.ok) {
+        assert.ok(t.firstPlayMs - t.firstPacketMs >= 80);
+        assert.ok(t.firstPlayMs > t.generatedMs);
+        assert.ok(Math.abs(t.waitMs - (t.firstPlayMs - t.speechEndMs)) < 0.002);
+      } else {
+        assert.equal(t.sample, "failure");
+        assert.equal(t.waitMs, null);
+        assert.equal(t.firstPlayMs, null);
+        assert.deepEqual(t.errors, ["tts"]);
+      }
+    }
+  }
+  assert.deepEqual(summary[0].wait, { n: 12, median: 754.354, p95: 1005.021 });
+  assert.deepEqual(summary[1].wait, { n: 12, median: 737.313, p95: 992.646 });
+});
+
+test("packet without rendered audio is a failure, not a fast response", () => {
+  const g = sample();
+  g.spans[1].shift();
+  const [t] = analyzeGroup(g, 1);
+  assert.equal(t.firstPlayMs, null);
+  assert.ok(t.issues.includes("render"));
+  assert.equal(t.waitMs, null);
+  assert.equal(t.requests, 1);
+});
+
+test("earlier-than-end ASR boundary and duplicate endpoint are counted", () => {
+  const g = sample();
+  const t = g.turns[0];
+  t.endpoint.unshift(t.origin + g.spans[0][0][1] / 48 + 50);
+  const [result] = analyzeGroup(g, 1);
+  assert.equal(result.early, 1);
+  assert.equal(result.endpointDelayMs, null);
+  assert.equal(result.ok, false);
+});
+
+test("a barge-in that actually cuts background playback is a false interrupt", () => {
+  const g = sample();
+  const [start] = g.spans[1][1];
+  g.spans[1][1][1] = start + 4000;
+  g.events.push({
+    kind: "barge-in",
+    at: g.turns[1].origin + (start + 3800) / 48,
+  });
+  const items = analyzeGroup(g, 1);
+  assert.equal(items[0].falseInterrupt, 0);
+  assert.equal(items[1].falseInterrupt, 1);
+  assert.equal(items[1].ok, false);
+});
+
+test("natural end and absent barge-in cannot pass as a timely stop", () => {
+  const g = sample();
+  g.spans[1][3][1] = g.spans[1][3][0] + 48000 * 1.6;
+  const t = analyzeGroup(g, 1)[3];
+  assert.equal(t.missed, 1);
+  assert.equal(t.interruptMs, null);
+  const other = sample();
+  other.events = other.events.filter((e) => e.kind !== "barge-in");
+  assert.equal(analyzeGroup(other, 1)[3].missed, 1);
+});
+
+test("cancelling the source is insufficient when the HTTP body remains live or audio resumes", () => {
+  const g = sample();
+  const last = g.spans[1][3][1];
+  g.spans[1].push([last + 2000, last + 5600]);
+  g.turns[3].requests[0].cancelled = undefined;
+  const t = analyzeGroup(g, 1)[3];
+  assert.ok(t.issues.includes("cancellation"));
+  assert.equal(t.resumed, 1);
+  assert.equal(t.ok, false);
+});
+
+test("failed or additional HTTP attempts still contribute to totals", () => {
+  const d = structuredClone(original);
+  const group = d.channels[0].groups[0];
+  group.turns[4].requests.push({ ...group.turns[4].requests[0] });
+  group.turns[2].requests[0].at = group.turns[2].generated[0] - 1;
+  const [s] = summarize(d);
+  assert.equal(s.requests, 16);
+  assert.equal(s.invalid, 2);
+  assert.equal(s.wait.n, 11);
+});
+
+test("missing measured input, a timeout or an incomplete observation invalidates the turn", () => {
+  const g = sample();
+  g.spans[0].shift();
+  g.turns[2].timeout = true;
+  g.frame = g.turns.at(-1).startFrame + 48000;
+  const results = analyzeGroup(g, 1);
+  assert.ok(results[0].issues.includes("input"));
+  assert.ok(results[2].issues.includes("timeout"));
+  assert.ok(results[3].issues.includes("observation"));
+});
+
+test("reject incomplete or mixed capture files", () => {
+  const d = structuredClone(original);
+  d.channels[1].groups.pop();
+  assert.throws(() => summarize(d));
+  assert.throws(() => summarize({ ...original, environment: "live" }));
+  assert.throws(() => summarize({ ...original, channels: [] }));
+});
+
+test("the CLI replays without Playwright and refuses invalid run counts and clobbering", () => {
+  const file = require.resolve("../../docs/measurements/whole-utterance.json");
+  const run = (...args) =>
+    execFileSync(
+      process.execPath,
+      [require.resolve("../measure-baseline.cjs"), ...args],
+      { encoding: "utf8", stdio: "pipe", env: {} },
+    );
+  assert.match(run("--report", file), /成功 12，失败 3/);
+  assert.throws(() => run("--runs", "0"), /正整数/);
+  assert.throws(() => run("--out", file), /文件已存在/);
+  assert.throws(() => run("--report", file, "--runs", "2"), /复算/);
+});
+
+test("missing or inverted observations cannot turn into zeroes or negative latencies", () => {
+  const d = structuredClone(original);
+  const g = d.channels[0].groups[0];
+  const cut = g.spans[0].at(-1)[0];
+  g.spans[1][3][1] = cut - 120;
+  g.spans[1].shift();
+  g.turns[2].generated[0] = g.turns[2].asr[0] + 5;
+  const [s] = summarize(d);
+  assert.equal(s.missing, 1);
+  assert.equal(s.turns[3].interruptMs, null);
+  assert.equal(s.turns[3].missed, 0);
+  assert.ok(s.turns[2].issues.includes("delayed_tail"));
+  assert.ok(s.turns[3].issues.includes("overlap"));
+  assert.equal(s.invalid, 3);
+});

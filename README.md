@@ -92,6 +92,12 @@ Core 的 `GET /practice-configs` 和 `POST /practice-configs` 分别列出和创
 
 预算明细、提取规则和恢复边界见 [ADR 0032](docs/adr/0032-bounded-interview-context.md)。
 
+### 测量整段合成的等待与打断
+
+在仓库根目录执行 `node scripts/measure-baseline.cjs --report docs/measurements/whole-utterance.json` 可离线复算随仓库提供的样本，仅依赖 Node.js。输出分别列出 Opus 和 PCM 的等待、判停、打断、失败轮次与合成请求数。
+
+按[浏览器验收说明](docs/roadmap.md#切片-27-和-m1-验收记录)准备 Playwright 后，执行 `node scripts/measure-baseline.cjs` 会在临时环境重新测量，在 `data/` 保存带时间戳的 JSON。可用 `--runs 3` 指定每条通道的组数，`--out <新文件>` 指定输出。每组五轮，最后一轮故意令合成失败。正常练习不采集这些数据，命令不使用真实麦克风或付费模型。[样本与复测方法](docs/roadmap.md#切片-31-整段合成基线)说明了如何区分收包、起播与打断停播。真实提速待测。
+
 ### 评分
 
 收尾保存成功后即可开始下一场。打开「面试评分」查看最近结束的一场，或从历史列表选择会话。选中的历史详情会保留到点击「关闭历史详情」，同一标签页重连或刷新后仍可查看。浏览器禁止站点存储时，刷新会清除选择。

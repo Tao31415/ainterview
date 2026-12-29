@@ -150,6 +150,7 @@ func (v *voicePipeline) feed(ctx context.Context, frame []byte) {
 		}
 	}
 	if len(utterance) > 0 && v.partial != nil {
+		markBaseline("endpoint")
 		v.transcribe(utterance)
 	}
 }
@@ -244,6 +245,7 @@ func (v *voicePipeline) respond(in *input, conv session.Context, constraint inte
 		v.providerFailure(ctx, in.sessionID, "llm", err)
 		return
 	}
+	markBaseline("generated")
 	_, err = v.commit(ctx, in.sessionID, "assistant", response.String())
 	if err != nil {
 		v.fail(ctx, in.sessionID, err)
