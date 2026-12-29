@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type AudioPipe, createAudioPipe, preferredAudioFormat } from "./audio";
 import {
   type Envelope,
@@ -20,6 +20,7 @@ import { openingLabel, openingPlayer } from "./opening";
 import { replyLabel, replyPlayer } from "./reply";
 
 interface Turn {
+  reply?: number;
   id: number;
   role: string;
   text: string;
@@ -109,6 +110,31 @@ export default function App() {
     playbackOnly.current?.stop();
     playbackOnly.current = null;
   }
+
+  const displayed = useRef("");
+  useLayoutEffect(() => {
+    const last = transcript.at(-1);
+    if (
+      !activeRef.current ||
+      !last?.reply ||
+      last.reply !== replyID.current ||
+      !last.text
+    )
+      return;
+    const signature = [sessionRef.current, last.reply, last.text.length].join(
+      "-",
+    );
+    if (displayed.current === signature) return;
+    displayed.current = signature;
+    send({
+      type: "reply.displayed",
+      data: {
+        session_id: sessionRef.current,
+        reply_id: last.reply,
+        length: [...last.text].length,
+      },
+    });
+  }, [transcript, send]);
 
   function clearReply() {
     stopReply();
@@ -421,6 +447,7 @@ export default function App() {
         }
       | undefined;
     if (
+      env.type === "review.changed" ||
       env.type === "score.result" ||
       env.type === "score.status" ||
       (env.type === "error" &&
@@ -486,7 +513,10 @@ export default function App() {
           if (last?.role === "assistant") {
             return [...prev.slice(0, -1), { ...last, text: last.text + text }];
           }
-          return [...prev, { id, role: "assistant", text }];
+          return [
+            ...prev,
+            { id, role: "assistant", text, reply: data?.reply_id },
+          ];
         });
         break;
       }

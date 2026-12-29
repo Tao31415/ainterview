@@ -474,3 +474,104 @@ summary::marker {
 .finalization button {
   margin-top: 8px;
 }
+
+.review {
+  margin: 20px 0 8px;
+  border-top: 1px solid #d8e4e2;
+  overflow-wrap: anywhere;
+}
+.review h3,
+.review h4 {
+  margin: 12px 0;
+}
+.review small {
+  color: #30675f;
+  font-weight: 600;
+}
+.review-tabs,
+.review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0;
+}
+.review-tabs button,
+.review-actions button {
+  font-size: 13px;
+  padding: 7px 10px;
+}
+.review-tabs button[aria-pressed="true"] {
+  color: white;
+  background: var(--brand);
+  border-color: var(--brand);
+}
+.review-body {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.review-card,
+.review-answer,
+.review-save {
+  margin: 10px 0;
+  padding: 12px;
+  border: 1px solid #d7e6e2;
+  border-radius: 10px;
+}
+.review-card {
+  background: #f5faf8;
+}
+.review-answer {
+  background: white;
+}
+.review p,
+.review h4 {
+  white-space: pre-wrap;
+  line-height: 1.6;
+  margin: 6px 0;
+}
+.review label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+}
+.review select {
+  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+}
+.review textarea {
+  width: 100%;
+}
+.review summary {
+  cursor: pointer;
+  font-size: 14px;
+  padding: 6px 0;
+}
+.review-context {
+  color: #536565;
+  font-size: 13px;
+  border-left: 2px solid #a3c7c0;
+  padding-left: 10px;
+  margin: 10px 0;
+}
+.review-save {
+  position: sticky;
+  bottom: 8px;
+  background: #fff9eb;
+  border-color: #d3b67e;
+  box-shadow: 0 3px 16px #18373215;
+}
+.review-save p {
+  max-height: 16vh;
+  overflow: auto;
+  font-size: 14px;
+}
+.review .history-messages {
+  max-height: none;
+}
+.review .history-messages li {
+  display: block;
+}

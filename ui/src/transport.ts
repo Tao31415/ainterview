@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { preferredAudioFormat } from "./audio";
 
 export type FrameType =
+  | "review.changed"
+  | "reply.displayed"
   | "provider.check"
   | "provider.result"
   | "session.start"

@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { FinalizationNotice } from "./FinalizationNotice";
+import { type Review, ReviewPanel } from "./ReviewPanel";
 import type { Envelope, Finalization, PracticeConfig } from "./transport";
 
 interface ScoreState {
@@ -18,6 +19,7 @@ interface SessionSummary extends ScoreState {
 }
 
 interface SessionDetail extends ScoreState {
+  review?: Review;
   finalization?: Finalization;
   practice_config: PracticeConfig | null;
   messages: { id: number; role: string; text: string }[];
@@ -160,7 +162,7 @@ export function ScorePanel({ endedId, connected, send, requestError }: Props) {
             </div>
             {current.practice_config ? (
               <details
-                key={id}
+                key={`practice-${id}`}
                 className="practice-snapshot"
                 data-testid="session-practice-config"
               >
@@ -255,17 +257,26 @@ export function ScorePanel({ endedId, connected, send, requestError }: Props) {
                 {requestError.message}
               </p>
             )}
-            {selectedId && (
-              <ul className="history-messages">
-                {current.messages.map((message) => (
-                  <li key={message.id}>
-                    <span className="turn-role">
-                      {message.role === "user" ? "我" : "面试官"}
-                    </span>{" "}
-                    <span>{message.text}</span>
-                  </li>
-                ))}
-              </ul>
+            {current.review ? (
+              <ReviewPanel
+                key={id}
+                id={id}
+                review={current.review}
+                messages={current.messages}
+              />
+            ) : (
+              selectedId && (
+                <ul className="history-messages">
+                  {current.messages.map((message) => (
+                    <li key={message.id}>
+                      <span className="turn-role">
+                        {message.role === "user" ? "我" : "面试官"}
+                      </span>{" "}
+                      <span>{message.text}</span>
+                    </li>
+                  ))}
+                </ul>
+              )
             )}
           </div>
         )}
