@@ -1,6 +1,14 @@
 # ainterview 开发路线图
 
-**2026-12-29，M1 已通过本地验收。** 首版已完成 22 个切片。[切片 23](https://github.com/Tao31415/ainterview/issues/25) 已通过 [PR #49](https://github.com/Tao31415/ainterview/pull/49) 合入 `main`。切片 24–25 在[草稿 PR #50](https://github.com/Tao31415/ainterview/pull/50)，[切片 26](https://github.com/Tao31415/ainterview/issues/28) 和[切片 27](https://github.com/Tao31415/ainterview/issues/29) 均在独立本地分支。切片 24–27 尚未合并。首版问题及复现步骤见[首版核对记录](roadmap-baseline.md)。
+**2026-12-29，M1 已通过本地验收，切片 24–27 待合并。** 首版已完成 22 个切片，[切片 23](https://github.com/Tao31415/ainterview/issues/25) 已通过 [PR #49](https://github.com/Tao31415/ainterview/pull/49) 合入 `main`。首版问题及复现步骤见[首版核对记录](roadmap-baseline.md)。
+
+后续分支按下表顺序依赖。查看单个切片时，请从上一行的提交开始比较。
+
+| 切片与工单 | GitHub 分支或草稿 | 已验收的变更 |
+| --- | --- | --- |
+| [24 首次配置](https://github.com/Tao31415/ainterview/issues/26) 和 [25 单页控制](https://github.com/Tao31415/ainterview/issues/27) | [草稿 PR #50](https://github.com/Tao31415/ainterview/pull/50) | `d2ba3c8` → `edeeb73` |
+| [26 收尾与末句](https://github.com/Tao31415/ainterview/issues/28) | [`feat/slice-26-session-finalization`](https://github.com/Tao31415/ainterview/tree/feat/slice-26-session-finalization) | [`edeeb73` → `a46434e`](https://github.com/Tao31415/ainterview/compare/edeeb733bc0c46cfce337f91dbc9f1fa2c8b48e4...a46434eb9103e669f97abd5a77578901fc8a95e6) |
+| [27 按场评分与 M1 验收](https://github.com/Tao31415/ainterview/issues/29) | [`feat/slice-27-session-scoring`](https://github.com/Tao31415/ainterview/tree/feat/slice-27-session-scoring) | [`a46434e` → `c4d3310`](https://github.com/Tao31415/ainterview/compare/a46434eb9103e669f97abd5a77578901fc8a95e6...c4d3310be634060cdf8afbcfe5e461176c4e3770) |
 
 ## 产品目标
 
@@ -127,12 +135,15 @@ go test -race -shuffle=on -count=20 ./...
 
 **浏览器验收**　真实 Core、Vite、Chromium 160.0.8195.19，使用隔离目录、本机模拟服务和 Web Audio 合成信号。Opus 与 PCM 各从空配置启动，先拒绝麦克风并用文字练习，再恢复权限。每条通道各跑 3 对连续会话，分别在未判停、识别中、识别超时后放行末句。另各跑一对评分中重启与下一场重试，共 16 场。核对双页只允许一个控制页、重复开始、打断停播、结束停麦、断线恢复、375px 宽度、模型输入、历史和评分事件。无串场、静默丢段、重复写入、非法分数入库或页面异常。另复测切片 26 的 16 组浏览器场景，均通过。未验证物理麦克风、扬声器或外部模型质量。
 
+**推送前复测**　分别在切片 26 的 `a46434e` 和切片 27 的 `c4d3310` 验证 Core 与 UI。两版均通过 9 个 Go 包的 20 轮随机顺序竞态测试、专项回归、静态检查和构建。在 `c4d3310` 上用 Chromium 161.0.8219.4 重跑下方脚本，Opus 和 PCM 各 8 场均通过。
+
 **复测**　在仓库根目录运行以下命令。Core 以 WebSocket 驱动，使用 HTTP 历史和模拟服务收到的请求交叉核对。浏览器脚本会临时编译 Core，为两种通道分别启动本机服务并在结束后清理。需先安装项目依赖，使用带 `fetch` 的 Node.js 和可加载的 `playwright` 包。如已有独立 Playwright 环境，可将 `NODE_PATH` 指向对应的 `node_modules`，用 `CHROMIUM_BIN` 指定本机 Chromium 可执行文件。
 
 ```sh
 (cd core && go test -race -shuffle=on -count=20 ./... && go vet ./... && go build ./...)
 (cd core && go test -race -count=1 ./cmd/core ./internal/transport -run 'TestScore|TestTransport(Score|Scoring|OverlappingScores|Finalization|LateASR)')
 (cd ui && node_modules/.bin/biome check . && node_modules/.bin/tsc -b && node_modules/.bin/vite build)
+ui/node_modules/.bin/biome check --config-path=ui scripts/verify-m1.cjs
 node scripts/verify-m1.cjs
 ```
 
