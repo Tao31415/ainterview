@@ -27,6 +27,10 @@ import (
 // Exercise the same HTTP endpoints and WebSocket as the browser. No model
 // requests should leave the test server, even on an empty first launch.
 func serveCore(t *testing.T, path string) string {
+	return serveCoreInDir(t, path, t.TempDir())
+}
+
+func serveCoreInDir(t *testing.T, path, dir string) string {
 	t.Helper()
 	for _, kind := range []string{"LLM", "ASR", "TTS", "OPENAI"} {
 		for _, key := range []string{"API_KEY", "BASE_URL", "MODEL"} {
@@ -39,7 +43,6 @@ func serveCore(t *testing.T, path string) string {
 	} else if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
 	store, err := storage.NewStore(dir+"/test.db", dir+"/audio")
 	if err != nil {
 		t.Fatal(err)
@@ -124,16 +127,18 @@ func TestFirstRunEditableLists(t *testing.T) {
 type checkEvent struct {
 	Type string `json:"type"`
 	Data struct {
-		Kind    string `json:"kind"`
-		OK      bool   `json:"ok"`
-		Message string `json:"message"`
-		Text    string `json:"text"`
-		ID      string `json:"session_id"`
-		Status  string `json:"status"`
+		Kind        string `json:"kind"`
+		OK          bool   `json:"ok"`
+		Message     string `json:"message"`
+		Text        string `json:"text"`
+		ID          string `json:"session_id"`
+		Status      string `json:"status"`
+		ScoreStatus string `json:"score_status"`
+		Attempt     int    `json:"score_attempt"`
 	} `json:"data"`
 }
 
-func connectCore(t *testing.T, base string) (func(string, any), func(string) checkEvent, func()) {
+func connectCore(t *testing.T, base string, expectedIdleID ...string) (func(string, any), func(string) checkEvent, func()) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
@@ -164,8 +169,12 @@ func connectCore(t *testing.T, base string) (func(string, any), func(string) che
 		return ev
 	}
 	read("hello")
-	if data := read("session.snapshot").Data; data.Status != "idle" || data.ID != "" {
-		t.Fatal("checks created a session")
+	wantID := ""
+	if len(expectedIdleID) > 0 {
+		wantID = expectedIdleID[0]
+	}
+	if data := read("session.snapshot").Data; data.Status != "idle" || data.ID != wantID {
+		t.Fatalf("expected idle snapshot for %q, got %+v", wantID, data)
 	}
 	return send, read, func() { c.CloseNow() }
 }

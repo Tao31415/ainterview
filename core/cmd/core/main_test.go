@@ -243,7 +243,7 @@ func TestSessionsHandlersListAndDetail(t *testing.T) {
 	for _, item := range list {
 		byID[item.SessionID] = item
 	}
-	if got := byID[secondID]; !got.Scored || got.Overall != 91 {
+	if got := byID[secondID]; !got.Scored || got.Overall == nil || *got.Overall != 91 {
 		t.Fatalf("unexpected scored session: %+v", got)
 	}
 	if got := byID[firstID]; got.Scored {
