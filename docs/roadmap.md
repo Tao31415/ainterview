@@ -317,6 +317,27 @@ node scripts/verify-m1.cjs --sentences
 
 **阶段验收**　面试官问项目背景，练习者分两段说完并补一行文字，随后回答关于技术选型的追问。历史中应有两题，第一题能分别听到两段原声，文字补充没有虚构音频。重启后定位不变。验证导出可读、只删音频不丢文字、整场删除后历史和导出入口均无法再取回本场内容。
 
+### 切片 33 逐题复盘
+
+[工单 #35](https://github.com/Tao31415/ainterview/issues/35) 对应用户故事 21–22。题面范围、缺少标记时的处理、页面显示确认及并发保存见 [ADR 0035](adr/0035-question-review.md)。此项独立验证复盘，M2 真实设备和服务商提速仍待测。
+
+| 验收场景 | 本机核对内容 |
+| --- | --- |
+| 主动开场、两段语音和一行补充、临场追问 | 甲场恰有两题。两句普通回应没有产生新题。前三段归首题，最后一段归追问。检查完整原文、合成输入、评分输入和重启后的来源 |
+| 纯文字、多题及打断 | 乙场同一条回复里连问两题，重复文字按不同消息编号定位。已显示的中断片段进入待确认，确认后仍不补入评分。核对未回答题、人工选题、重启与甲场隔离 |
+| 两页编辑、取消与恢复 | 保留冲突选择，取消首题后仅原有三段回到待确认。恢复后逐段重新指定，已有总分和原文不变。桌面和 375px 宽度均能使用 |
+| 旧历史与非法写入 | 旧发言来源未知，按码点拆分含表情符号的题面。拒绝跨场、越界、重叠、引用练习者原文和未结束会话。相同版本并发保存只有一个成功，重启后版本和归属一致 |
+
+按切片 27 的说明准备 Playwright。下列命令使用回环模型、临时 SQLite 数据库和合成输入。浏览器每条通道各 2 场。原有五组浏览器回归仍按切片 32 运行。
+
+```sh
+(cd core && go test -race -shuffle=on -count=5 ./... && go test -race -tags=baseline ./...)
+(cd core && go test -race -shuffle=on -count=20 -run '^Test(ReplyQuestion|QuestionMarkers|ContextMarkers|ReviewLegacy)' ./cmd/core ./internal/interview ./internal/transport)
+(cd ui && node_modules/.bin/biome check . && node_modules/.bin/tsc -b && node_modules/.bin/vite build)
+ui/node_modules/.bin/biome check --config-path=ui scripts/
+node scripts/verify-m1.cjs --review
+```
+
 ## M4　评分报告
 
 - 整场保留总分和维度分。每题按适用维度给分，引用真实回答原句，解释原因并给出下一次能尝试的改进建议。点击依据可定位到 M3 的回答，录音可用时可回听。
