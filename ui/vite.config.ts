@@ -36,6 +36,10 @@ export default defineConfig({
         target: coreTarget,
         changeOrigin: true,
       },
+      "/practice-configs": {
+        target: coreTarget,
+        changeOrigin: true,
+      },
       "/score": {
         target: coreTarget,
         changeOrigin: true,

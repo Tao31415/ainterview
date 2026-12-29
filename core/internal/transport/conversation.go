@@ -44,6 +44,7 @@ type Conversation struct {
 	closing     *finalization
 	clientsMu   sync.Mutex
 	clients     map[string]*voicePipeline
+	openingTask *openingTask
 	stopReply   context.CancelFunc
 	controller  *controller
 }
@@ -125,13 +126,19 @@ func (c *Conversation) attach(ctx context.Context, ownerID string) (status, id s
 
 // start creates one session when idle, returns the original session for the
 // controller, or reports the active session as occupied to another connection.
-func (c *Conversation) start(ctx context.Context, ownerID string) (claimResult, error) {
+func (c *Conversation) start(ctx context.Context, ownerID string, practice *storage.PracticeConfig, mode string) (claimResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	id := c.store.SessionID()
 	if id == "" {
 		var err error
-		id, err = c.store.StartSession()
+		if mode != "" && practice != nil {
+			id, err = c.store.StartSessionWithOpening(*practice, mode == "voice")
+		} else if practice != nil {
+			id, err = c.store.StartSessionWithPracticeConfig(*practice)
+		} else {
+			id, err = c.store.StartSession()
+		}
 		if err != nil {
 			return claimResult{}, err
 		}
@@ -187,6 +194,13 @@ type input struct {
 func (c *Conversation) accept(v *voicePipeline, kind FrameType) *input {
 	c.transitions.Lock()
 	defer c.transitions.Unlock()
+	if o := c.store.ActiveOpening(); o != nil && o.Text == "failed" {
+		return nil
+	}
+	if !v.canWrite() {
+		return nil
+	}
+	v.skipOpening(true)
 	id := v.sessionID
 	c.mu.Lock()
 	defer c.mu.Unlock()

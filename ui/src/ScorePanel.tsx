@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { FinalizationNotice } from "./FinalizationNotice";
-import type { Envelope, Finalization } from "./transport";
+import type { Envelope, Finalization, PracticeConfig } from "./transport";
 
 interface ScoreState {
   session_id: string;
@@ -14,10 +14,12 @@ interface SessionSummary extends ScoreState {
   ended_at: number;
   overall: number | null;
   scored: boolean;
+  practice_config: PracticeConfig | null;
 }
 
 interface SessionDetail extends ScoreState {
   finalization?: Finalization;
+  practice_config: PracticeConfig | null;
   messages: { id: number; role: string; text: string }[];
   score: {
     overall: number;
@@ -156,6 +158,40 @@ export function ScorePanel({ endedId, connected, send, requestError }: Props) {
                 {statusLabel(current)}
               </strong>
             </div>
+            {current.practice_config ? (
+              <details
+                key={id}
+                className="practice-snapshot"
+                data-testid="session-practice-config"
+              >
+                <summary>开场配置 · {current.practice_config.name}</summary>
+                <p>
+                  面试官角色为 {current.practice_config.persona || "默认面试官"}
+                </p>
+                <h4>评分维度</h4>
+                {current.practice_config.rubric.length ? (
+                  <ul>
+                    {current.practice_config.rubric.map((dimension) => (
+                      <li key={dimension.name}>
+                        {dimension.name}（权重 {dimension.weight}）{" "}
+                        {dimension.criteria}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p>仅评总分</p>
+                )}
+                <h4>题目库</h4>
+                <p>
+                  {current.practice_config.question_bank?.join("\n") ||
+                    "未设置题目"}
+                </p>
+              </details>
+            ) : (
+              <p className="note" data-testid="session-practice-config">
+                练习配置未知（旧会话缺少快照）
+              </p>
+            )}
             {selectedId || current.finalization?.missing?.length ? (
               <FinalizationNotice info={current.finalization} />
             ) : null}
@@ -208,7 +244,9 @@ export function ScorePanel({ endedId, connected, send, requestError }: Props) {
                 <span className="hint">
                   {failed
                     ? "沿用本次评分的模型和维度"
-                    : "使用当前配置，成功后替换本场分数"}
+                    : current.practice_config
+                      ? "使用当前模型和本场开场维度，成功后替换本场分数"
+                      : "使用当前模型和首版配置中的维度，成功后替换本场分数"}
                 </span>
               </div>
             )}
@@ -256,7 +294,8 @@ export function ScorePanel({ endedId, connected, send, requestError }: Props) {
                 >
                   <span>
                     {new Date(item.ended_at).toLocaleString()} ·{" "}
-                    {item.session_id.slice(-6)}
+                    {item.session_id.slice(-6)} ·{" "}
+                    {item.practice_config?.name ?? "配置未知"}
                   </span>
                   <span data-status={item.score_status}>
                     {item.scored &&

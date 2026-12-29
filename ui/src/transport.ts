@@ -6,6 +6,8 @@ export type FrameType =
   | "provider.result"
   | "session.start"
   | "session.end"
+  | "opening.audio.end"
+  | "opening.playback"
   | "chat.send"
   | "chat.accepted"
   | "score.retry"
@@ -44,11 +46,33 @@ export interface Finalization {
   save_failed?: boolean;
 }
 
+export interface Opening {
+  text: "pending" | "ready" | "failed" | "skipped";
+  audio: "idle" | "pending" | "ready" | "failed" | "skipped";
+  attempt: number;
+  retry_closed?: boolean;
+  question?: string;
+  message?: string;
+  playback_id?: string;
+}
+
 export interface SessionStatusData {
+  opening?: Opening;
   finalization?: Finalization;
+  practice_config?: PracticeConfig;
   session_id: string;
   status: string;
   control: boolean;
+}
+
+export interface PracticeConfig {
+  id: string;
+  name: string;
+  persona: string;
+  rubric: { name: string; weight: number; criteria: string }[];
+  question_bank: string[];
+  created_at: string;
+  updated_at: string;
 }
 
 export interface ErrorData {

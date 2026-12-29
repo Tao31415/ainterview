@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -153,7 +154,7 @@ func (s *Server) unregister(ownerID string) {
 // broadcast keeps non-controller pages informed of session transitions so
 // control and read-only views show the same status without granting write
 // access.
-func (s *Server) broadcast(ctx context.Context, typ FrameType, status any, exclude string) {
+func (s *Conversation) broadcast(ctx context.Context, typ FrameType, status any, exclude string) {
 	s.clientsMu.Lock()
 	targets := make([]*voicePipeline, 0, len(s.clients))
 	for ownerID, v := range s.clients {
@@ -172,12 +173,18 @@ func (s *Server) broadcast(ctx context.Context, typ FrameType, status any, exclu
 // grants control when an active session has no live controller.
 func (s *Server) snapshot(ctx context.Context, ownerID string) SessionSnapshotData {
 	status, sessionID, control := s.Conversation.attach(ctx, ownerID)
+	s.recoverLostOpening()
 	messages := s.messages(sessionID)
-	snapshot := SessionSnapshotData{Status: status, SessionID: sessionID, Control: control, Messages: messages}
+	practice := s.store.ActivePracticeConfig()
+	if status == StatusIdle && sessionID != "" {
+		practice, _, _ = s.store.SessionPracticeConfig(sessionID)
+	}
+	snapshot := SessionSnapshotData{Opening: s.store.ActiveOpening(), Status: status, SessionID: sessionID, Control: control, Messages: messages, PracticeConfig: practice}
 	if s.closing != nil {
 		snapshot.Finalization = s.closing.progress()
 	} else if status == StatusIdle && sessionID != "" {
 		snapshot.Finalization, _ = s.store.Finalization(sessionID)
+		snapshot.Opening, _ = s.store.SessionOpening(sessionID)
 	}
 	return snapshot
 }
@@ -214,9 +221,37 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 			_ = v.writeEnv(ctx, Envelope{Type: FrameSessionStatus, Data: s.closingStatus()})
 			return
 		}
+		payload, _ := env.Data.(map[string]any)
+		if _, retry := payload["retry_opening"]; retry {
+			v.retryOpening(ctx, payload)
+			return
+		}
+		s.recoverLostOpening()
 		wasController := v.canWrite()
 		hadActive := s.Conversation.activeSessionID() != ""
-		claim, err := s.start(ctx, v.ownerID)
+		// Repeated starts and control transfers refer to the existing session.
+		// Only a new session can consume the page's next practice selection.
+		var practice *storage.PracticeConfig
+		var mode string
+		if !hadActive {
+			if value, ok := payload["opening_mode"]; ok {
+				mode, _ = value.(string)
+				if mode != "text" && mode != "voice" {
+					v.fail(ctx, "", errors.New("开场方式无效。"))
+					return
+				}
+			}
+			var err error
+			practice, err = s.practiceForStart(env)
+			if err == nil && mode != "" && practice == nil {
+				err = errors.New("请先选择练习配置。")
+			}
+			if err != nil {
+				v.fail(ctx, v.sessionID, err)
+				return
+			}
+		}
+		claim, err := s.start(ctx, v.ownerID, practice, mode)
 		if err != nil {
 			v.fail(ctx, v.sessionID, err)
 			return
@@ -232,17 +267,23 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 		} else {
 			v.sessionID = ""
 		}
-		_ = v.writeEnv(ctx, Envelope{
-			Type: FrameSessionStatus,
-			Data: SessionStatus{Status: StatusActive, SessionID: claim.SessionID, Control: claim.Control},
-		})
+		status := SessionStatus{Opening: s.store.ActiveOpening(), Status: StatusActive, SessionID: claim.SessionID, Control: claim.Control, PracticeConfig: s.store.ActivePracticeConfig()}
+		_ = v.writeEnv(ctx, Envelope{Type: FrameSessionStatus, Data: status})
 		if claim.Control {
 			if hadActive && !wasController {
 				// A read-only page recovered an active session: refresh its transcript.
 				_ = v.writeEnv(ctx, Envelope{Type: FrameSessionSnapshot, Data: s.snapshot(ctx, v.ownerID)})
 			}
-			s.broadcast(ctx, FrameSessionStatus, SessionStatus{Status: StatusActive, SessionID: claim.SessionID}, v.ownerID)
+			status.Control = false
+			s.broadcast(ctx, FrameSessionStatus, status, v.ownerID)
+			if !hadActive && mode != "" {
+				v.beginOpening(ctx, status.Opening)
+			}
 		}
+	case FrameOpeningPlayback:
+		s.transitions.Lock()
+		v.playbackResult(env)
+		s.transitions.Unlock()
 	case FrameSessionEnd:
 		s.handleEnd(ctx, v, env)
 	case FrameScoreRetry, FrameScoreRerun:
@@ -255,6 +296,31 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 			Data: ErrorPayload{Message: "unknown frame type: " + string(env.Type)},
 		})
 	}
+}
+
+func (s *Server) practiceForStart(env Envelope) (*storage.PracticeConfig, error) {
+	payload, _ := env.Data.(map[string]any)
+	value, selected := payload["practice_config_id"]
+	id := storage.DefaultPracticeID
+	if selected {
+		var valid bool
+		id, valid = value.(string)
+		if !valid || id == "" {
+			return nil, errors.New("请选择有效的练习配置。")
+		}
+	}
+	p, ok, err := s.store.PracticeConfig(id)
+	if err != nil {
+		return nil, errors.New("无法读取练习配置，请重试。")
+	}
+	if !ok && !selected {
+		// Legacy callers using a store without an imported practice.
+		return nil, nil
+	}
+	if !ok {
+		return nil, errors.New("所选练习配置不存在，请重新选择。")
+	}
+	return &p, nil
 }
 
 // handleChat handles a chat.send text frame by driving the shared response
@@ -275,7 +341,7 @@ func (s *Server) handleChat(ctx context.Context, v *voicePipeline, env Envelope)
 	text, _ := payload["text"].(string)
 	textOnly, _ := payload["text_only"].(bool)
 	if !v.chat(text, textOnly) {
-		_ = v.writeEnv(ctx, Envelope{Type: FrameError, Data: ErrorPayload{Message: "no active session on this connection"}})
+		_ = v.writeEnv(ctx, Envelope{Type: FrameError, Data: ErrorPayload{Message: "当前无法发言，请先完成开场或重试。"}})
 	}
 }
 

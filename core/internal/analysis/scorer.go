@@ -23,6 +23,11 @@ func NewScorer(llm model.LLM, rubric []interview.RubricDimension) *Scorer {
 	return &Scorer{llm: llm, rubric: rubric}
 }
 
+// WithRubric keeps the scoring client and binds a session's opening criteria.
+func (s *Scorer) WithRubric(rubric []interview.RubricDimension) *Scorer {
+	return NewScorer(s.llm, rubric)
+}
+
 func (s *Scorer) Conditions(p *model.Providers) *storage.ScoreConditions {
 	if s == nil {
 		return nil

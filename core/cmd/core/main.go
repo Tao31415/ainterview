@@ -45,6 +45,9 @@ func main() {
 		log.Fatalf("core: open storage: %v", err)
 	}
 	defer store.Close()
+	if _, err := store.EnsurePracticeConfig(cfg.Interview); err != nil {
+		log.Fatalf("core: import practice config: %v", err)
+	}
 	if sessionID := store.SessionID(); sessionID != "" {
 		if msgs, err := store.Messages(sessionID); err != nil {
 			log.Printf("core: load active session messages: %v", err)
@@ -90,6 +93,9 @@ func (app *coreApp) routes(store *storage.Store) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", healthHandler)
 	mux.HandleFunc("/config", app.handleConfig)
+	practices := practiceAPI{store: store}
+	mux.HandleFunc("/practice-configs", practices.handlePracticeConfigs)
+	mux.HandleFunc("/practice-configs/", practices.handlePracticeConfig)
 	mux.HandleFunc("/score", scoreHandler(store))
 	mux.HandleFunc("/sessions", sessionsHandler(store))
 	mux.HandleFunc("/sessions/", sessionDetailHandler(store))
@@ -160,14 +166,23 @@ func (a *coreApp) updateConfig(w http.ResponseWriter, r *http.Request) {
 	a.updateMu.Lock()
 	defer a.updateMu.Unlock()
 
-	var decoded *config.Config
+	// The model editor omits interview. Preserve the legacy YAML section
+	// for v1 clients, without syncing model saves back into SQLite practices.
+	var decoded *struct {
+		config.Config
+		Interview *interview.Constraint `json:"interview"`
+	}
 	decoder := json.NewDecoder(r.Body)
 	if err := decoder.Decode(&decoded); err != nil || decoded == nil || decoder.Decode(new(any)) != io.EOF {
 		http.Error(w, "配置格式有误，请检查各字段类型", http.StatusBadRequest)
 		return
 	}
-	next := *decoded
+	next := decoded.Config
 	current := a.currentConfig()
+	next.Interview = current.Interview
+	if decoded.Interview != nil {
+		next.Interview = *decoded.Interview
+	}
 	if next.LLM.APIKey == "" {
 		next.LLM.APIKey = current.LLM.APIKey
 	}
@@ -333,11 +348,12 @@ func scoreHandler(store *storage.Store) http.HandlerFunc {
 
 type sessionSummaryResponse struct {
 	storage.ScoreState
-	SessionID string   `json:"session_id"`
-	StartedAt int64    `json:"started_at"`
-	EndedAt   int64    `json:"ended_at"`
-	Overall   *float64 `json:"overall"`
-	Scored    bool     `json:"scored"`
+	SessionID      string                  `json:"session_id"`
+	StartedAt      int64                   `json:"started_at"`
+	EndedAt        int64                   `json:"ended_at"`
+	Overall        *float64                `json:"overall"`
+	Scored         bool                    `json:"scored"`
+	PracticeConfig *storage.PracticeConfig `json:"practice_config"`
 }
 
 type sessionMessageResponse struct {
@@ -348,10 +364,11 @@ type sessionMessageResponse struct {
 
 type sessionDetailResponse struct {
 	storage.ScoreState
-	Finalization *storage.Finalization    `json:"finalization,omitempty"`
-	SessionID    string                   `json:"session_id"`
-	Messages     []sessionMessageResponse `json:"messages"`
-	Score        *scoreResponse           `json:"score"`
+	Finalization   *storage.Finalization    `json:"finalization,omitempty"`
+	SessionID      string                   `json:"session_id"`
+	Messages       []sessionMessageResponse `json:"messages"`
+	Score          *scoreResponse           `json:"score"`
+	PracticeConfig *storage.PracticeConfig  `json:"practice_config"`
 }
 
 // sessionsHandler lists ended sessions with their latest score summary.
@@ -369,12 +386,13 @@ func sessionsHandler(store *storage.Store) http.HandlerFunc {
 				overall = &item.Overall
 			}
 			out = append(out, sessionSummaryResponse{
-				ScoreState: item.ScoreState,
-				SessionID:  item.ID,
-				StartedAt:  item.StartedAt.UnixMilli(),
-				EndedAt:    item.EndedAt.UnixMilli(),
-				Overall:    overall,
-				Scored:     item.Scored,
+				ScoreState:     item.ScoreState,
+				SessionID:      item.ID,
+				StartedAt:      item.StartedAt.UnixMilli(),
+				EndedAt:        item.EndedAt.UnixMilli(),
+				Overall:        overall,
+				Scored:         item.Scored,
+				PracticeConfig: item.Practice,
 			})
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -423,13 +441,19 @@ func sessionDetailHandler(store *storage.Store) http.HandlerFunc {
 			http.Error(w, "cannot read finalization", http.StatusInternalServerError)
 			return
 		}
+		practice, _, err := store.SessionPracticeConfig(id)
+		if err != nil {
+			http.Error(w, "无法读取本场练习配置", http.StatusInternalServerError)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(sessionDetailResponse{
-			ScoreState:   state,
-			Finalization: finalization,
-			SessionID:    id,
-			Messages:     messages,
-			Score:        score,
+			ScoreState:     state,
+			Finalization:   finalization,
+			SessionID:      id,
+			Messages:       messages,
+			Score:          score,
+			PracticeConfig: practice,
 		})
 	}
 }

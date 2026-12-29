@@ -23,6 +23,7 @@ func (s *Server) handleScoring(ctx context.Context, v *voicePipeline, env Envelo
 		reject("score_request", "未配置评分服务。")
 		return
 	}
+	scorer := s.scorer
 	var rerun *storage.ScoreConditions
 	if env.Type == FrameScoreRerun {
 		latest, err := s.store.LatestEndedSessionID()
@@ -37,7 +38,19 @@ func (s *Server) handleScoring(ctx context.Context, v *voicePipeline, env Envelo
 			return
 		}
 		id = latest
-		rerun = s.scorer.Conditions(s.providers)
+		// The model can change on reload. A targeted rerun still belongs
+		// to this session's practice, independent of the next selection.
+		if env.Data != nil {
+			practice, ok, err := s.store.SessionPracticeConfig(id)
+			if err != nil {
+				reject("score_request", "无法读取本场练习配置，请重试。")
+				return
+			}
+			if ok {
+				scorer = scorer.WithRubric(practice.Rubric)
+			}
+		}
+		rerun = scorer.Conditions(s.providers)
 	} else if id == "" || previous < 1 || float64(int(previous)) != previous {
 		reject("score_request", "请指定失败会话和对应的评分次数。")
 		return
@@ -57,7 +70,6 @@ func (s *Server) handleScoring(ctx context.Context, v *voicePipeline, env Envelo
 		reject("score_request", "无法开始评分，请核对本场最新状态后重试。")
 		return
 	}
-	scorer := s.scorer
 	if rerun == nil {
 		scorer, err = s.scorer.Retry(s.providers, conditions)
 		if err != nil {
