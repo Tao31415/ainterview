@@ -8,6 +8,8 @@ export type FrameType =
   | "session.end"
   | "chat.send"
   | "chat.accepted"
+  | "score.retry"
+  | "score.status"
   | "score.rerun"
   | "hello"
   | "session.status"
@@ -30,8 +32,14 @@ export interface Finalization {
   total: number;
   pending: number;
   missing?: {
+    before_end?: boolean;
     position: number;
-    reason: "timeout" | "restart" | "recognition_failed" | "empty_transcript";
+    reason:
+      | "timeout"
+      | "restart"
+      | "recognition_failed"
+      | "empty_transcript"
+      | "disconnected";
   }[];
   save_failed?: boolean;
 }

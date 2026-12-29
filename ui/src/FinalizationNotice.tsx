@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Finalization } from "./transport";
 
 const reasonText = {
+  disconnected: "连接中断，语音未说完",
   timeout: "识别超时",
   restart: "Core 重启，未能恢复识别",
   recognition_failed: "语音识别失败",
@@ -68,9 +69,10 @@ export function FinalizationNotice({ info, waiting, retry }: Props) {
               : "本场会话已保存。"}
         </p>
       )}
-      {missing.map(({ position, reason }) => (
-        <p key={position}>
-          收尾时的第 {position} 段缺失（{reasonText[reason] ?? "无法恢复"}）。
+      {missing.map(({ position, reason, before_end }) => (
+        <p key={`${!!before_end}-${position}`}>
+          {before_end ? "练习中" : "收尾时"}的第 {position} 段缺失（
+          {reasonText[reason] ?? "无法恢复"}）。
         </p>
       ))}
     </div>
