@@ -11,6 +11,7 @@ const (
 	FrameSessionStart  FrameType = "session.start"
 	FrameSessionEnd    FrameType = "session.end"
 	FrameChatSend      FrameType = "chat.send"
+	FrameScoreRetry    FrameType = "score.retry"
 	FrameScoreRerun    FrameType = "score.rerun"
 )
 
@@ -24,6 +25,7 @@ const (
 	FrameLLMEnd          FrameType = "llm.done"
 	FrameChatAccepted    FrameType = "chat.accepted"
 	FrameAsrResult       FrameType = "asr.result"
+	FrameScoreStatus     FrameType = "score.status"
 	FrameScoreResult     FrameType = "score.result"
 	FrameSessionSnapshot FrameType = "session.snapshot"
 	FrameBargeIn         FrameType = "barge-in"
@@ -105,6 +107,7 @@ type SessionSnapshotData struct {
 
 // SessionIdleData replaces any partial local turns with the committed transcript.
 type SessionIdleData struct {
+	storage.ScoreState
 	SessionSnapshotData
 	Scoring bool `json:"scoring"`
 }

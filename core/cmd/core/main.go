@@ -332,11 +332,12 @@ func scoreHandler(store *storage.Store) http.HandlerFunc {
 }
 
 type sessionSummaryResponse struct {
-	SessionID string  `json:"session_id"`
-	StartedAt int64   `json:"started_at"`
-	EndedAt   int64   `json:"ended_at"`
-	Overall   float64 `json:"overall"`
-	Scored    bool    `json:"scored"`
+	storage.ScoreState
+	SessionID string   `json:"session_id"`
+	StartedAt int64    `json:"started_at"`
+	EndedAt   int64    `json:"ended_at"`
+	Overall   *float64 `json:"overall"`
+	Scored    bool     `json:"scored"`
 }
 
 type sessionMessageResponse struct {
@@ -346,6 +347,7 @@ type sessionMessageResponse struct {
 }
 
 type sessionDetailResponse struct {
+	storage.ScoreState
 	Finalization *storage.Finalization    `json:"finalization,omitempty"`
 	SessionID    string                   `json:"session_id"`
 	Messages     []sessionMessageResponse `json:"messages"`
@@ -362,12 +364,17 @@ func sessionsHandler(store *storage.Store) http.HandlerFunc {
 		}
 		out := make([]sessionSummaryResponse, 0, len(items))
 		for _, item := range items {
+			var overall *float64
+			if item.Scored {
+				overall = &item.Overall
+			}
 			out = append(out, sessionSummaryResponse{
-				SessionID: item.ID,
-				StartedAt: item.StartedAt.UnixMilli(),
-				EndedAt:   item.EndedAt.UnixMilli(),
-				Overall:   item.Overall,
-				Scored:    item.Scored,
+				ScoreState: item.ScoreState,
+				SessionID:  item.ID,
+				StartedAt:  item.StartedAt.UnixMilli(),
+				EndedAt:    item.EndedAt.UnixMilli(),
+				Overall:    overall,
+				Scored:     item.Scored,
 			})
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -402,7 +409,7 @@ func sessionDetailHandler(store *storage.Store) http.HandlerFunc {
 			messages = append(messages, sessionMessageResponse{ID: m.ID, Role: m.Role, Text: m.Content})
 		}
 		var score *scoreResponse
-		sc, err := store.Score(id)
+		state, sc, err := store.SessionScore(id)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -418,6 +425,7 @@ func sessionDetailHandler(store *storage.Store) http.HandlerFunc {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(sessionDetailResponse{
+			ScoreState:   state,
 			Finalization: finalization,
 			SessionID:    id,
 			Messages:     messages,

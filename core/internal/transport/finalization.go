@@ -17,7 +17,7 @@ type finalization struct {
 }
 
 func (f *finalization) progress() *storage.Finalization {
-	info := &storage.Finalization{SaveFailed: f.saveFailed, DeadlineAt: f.deadline.UnixMilli(), Total: len(f.pending)}
+	info := &storage.Finalization{Missing: f.store.EarlierGaps(), SaveFailed: f.saveFailed, DeadlineAt: f.deadline.UnixMilli(), Total: len(f.pending)}
 	for i, in := range f.pending {
 		if !in.ready {
 			info.Pending++
@@ -114,7 +114,13 @@ func (f *finalization) advance() {
 	f.mu.Lock()
 	f.cancel()
 	id := f.store.SessionID()
-	if f.saveFailed || f.store.CompleteFinalization(info, tail) != nil {
+	var msgs []storage.Message
+	var state storage.ScoreState
+	var err error
+	if !f.saveFailed {
+		msgs, state, err = f.store.CompleteFinalization(info, tail, f.scorer.Conditions(f.providers))
+	}
+	if f.saveFailed || err != nil {
 		f.saveFailed = true
 		f.mu.Unlock()
 		f.broadcast(context.Background(), FrameSessionStatus, f.closingStatus(), "")
@@ -122,16 +128,15 @@ func (f *finalization) advance() {
 	}
 	f.reset()
 	f.mu.Unlock()
-	msgs, err := f.store.Messages(id)
+
 	idle := SessionIdleData{
 		SessionSnapshotData: SessionSnapshotData{Status: StatusIdle, SessionID: id, Finalization: info, Messages: snapshotMessages(msgs)},
-		Scoring:             f.scorer != nil && hasAnswer(msgs),
+		Scoring:             state.Status == storage.ScoreRunning,
+		ScoreState:          state,
 	}
 	f.broadcast(context.Background(), FrameSessionIdle, idle, "")
-	if err != nil {
-		f.reportScoreError(nil, id, err)
-	} else if idle.Scoring {
-		go f.runScoring(id, msgs, nil)
+	if idle.Scoring {
+		go f.runScoring(id, msgs, state.Attempt, f.scorer)
 	}
 }
 

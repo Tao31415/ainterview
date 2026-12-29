@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// Finalization describes only the inputs still outstanding at the first end.
-// Positions are one-based within that ordered tail, including queued text.
+// Total and Pending describe only the inputs outstanding at the first end.
+// A gap's one-based position counts user inputs in the indicated phase.
 type Finalization struct {
 	DeadlineAt int64          `json:"deadline_at"`
 	Total      int            `json:"total"`
@@ -20,8 +20,9 @@ type Finalization struct {
 }
 
 type MissingInput struct {
-	Position int    `json:"position"`
-	Reason   string `json:"reason"`
+	BeforeEnd bool   `json:"before_end,omitempty"`
+	Position  int    `json:"position"`
+	Reason    string `json:"reason"`
 }
 
 // A checkpoint keeps ready text in its original position even when an earlier
@@ -82,6 +83,26 @@ func (s *Store) Finalization(id string) (*Finalization, error) {
 	return &info, nil
 }
 
+// A recognition failure can arrive before the end request. Keep it separate
+// from transcript text, and include it in the checkpoint even if SQLite is busy.
+func (s *Store) RecordGap(reason string) error {
+	var answers int
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM messages WHERE session_id=? AND role='user'", s.sessionID).Scan(&answers); err != nil {
+		return err
+	}
+	s.gaps = append(s.gaps, MissingInput{Position: answers + len(s.gaps) + 1, Reason: reason, BeforeEnd: true})
+	data, err := json.Marshal(Finalization{Missing: s.gaps})
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec("INSERT OR REPLACE INTO finalizations(session_id,progress) VALUES (?,?)", s.sessionID, string(data))
+	return err
+}
+
+func (s *Store) EarlierGaps() []MissingInput {
+	return append([]MissingInput(nil), s.gaps...)
+}
+
 // SaveCheckpoint replaces the whole tail atomically, with owner-only access.
 // The previous version remains usable if writing or syncing the new one fails.
 func (s *Store) SaveCheckpoint(info *Finalization, tail []FinalInput) error {
@@ -111,48 +132,65 @@ func (s *Store) SaveCheckpoint(info *Finalization, tail []FinalInput) error {
 
 // CompleteFinalization commits the ordered tail, completeness report and
 // ended_at together. A failed attempt leaves the same session open for retry.
-func (s *Store) CompleteFinalization(info *Finalization, tail []FinalInput) error {
+func (s *Store) CompleteFinalization(info *Finalization, tail []FinalInput, conditions *ScoreConditions) ([]Message, ScoreState, error) {
 	s.finalizeMu.Lock()
 	defer s.finalizeMu.Unlock()
 	if s.closed || s.sessionID == "" || info.Pending != 0 || info.Total != len(tail) {
-		return errors.New("session not ready to finalize")
+		return nil, ScoreState{}, errors.New("session not ready to finalize")
 	}
 	state, err := json.Marshal(info)
 	if err != nil {
-		return err
+		return nil, ScoreState{}, err
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return nil, ScoreState{}, err
 	}
 	defer tx.Rollback()
 	now := time.Now().UnixMilli()
 	result, err := tx.Exec("UPDATE sessions SET ended_at = ? WHERE id = ? AND ended_at IS NULL", now, s.sessionID)
 	if err != nil {
-		return err
+		return nil, ScoreState{}, err
 	}
 	n, err := result.RowsAffected()
 	if err != nil {
-		return err
+		return nil, ScoreState{}, err
 	}
 	if n != 1 {
-		return errors.New("session no longer open")
+		return nil, ScoreState{}, errors.New("session no longer open")
 	}
 	for _, in := range tail {
 		if in.Missing != "" {
 			continue
 		}
 		if _, err := tx.Exec("INSERT INTO messages (session_id,role,content,created_at) VALUES (?,'user',?,?)", s.sessionID, in.Text, now); err != nil {
-			return err
+			return nil, ScoreState{}, err
 		}
 	}
-	if _, err := tx.Exec("INSERT INTO finalizations (session_id, progress) VALUES (?, ?)", s.sessionID, string(state)); err != nil {
-		return err
+	if _, err := tx.Exec("INSERT OR REPLACE INTO finalizations (session_id, progress) VALUES (?, ?)", s.sessionID, string(state)); err != nil {
+		return nil, ScoreState{}, err
+	}
+	msgs, err := readMessages(tx, s.sessionID)
+	if err != nil {
+		return nil, ScoreState{}, err
+	}
+	job := ScoreState{Status: ScoreSkipped}
+	if conditions != nil && HasAnswer(msgs) {
+		job = ScoreState{Status: ScoreRunning, Attempt: 1}
+	} else {
+		conditions = nil
+	}
+	raw, err := json.Marshal(conditions)
+	if err != nil {
+		return nil, ScoreState{}, err
+	}
+	if _, err := tx.Exec("INSERT INTO scoring_jobs (session_id,status,attempt,conditions) VALUES (?,?,?,?)", s.sessionID, job.Status, job.Attempt, string(raw)); err != nil {
+		return nil, ScoreState{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return nil, ScoreState{}, err
 	}
 	_ = os.Remove(s.checkpointPath(s.sessionID))
 	s.clearSession()
-	return nil
+	return msgs, job, nil
 }

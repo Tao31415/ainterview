@@ -1,6 +1,7 @@
 package model
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"sort"
 	"strings"
@@ -126,3 +127,26 @@ func sortedKeys[V any](m map[string]V) []string {
 func (r *ProviderRegistry) llmNames() []string { return sortedKeys(r.llm) }
 func (r *ProviderRegistry) asrNames() []string { return sortedKeys(r.asr) }
 func (r *ProviderRegistry) ttsNames() []string { return sortedKeys(r.tts) }
+
+// ScoringRoute binds retries to the same service without persisting its URL
+// or credentials. The model name can be restored independently of a reload.
+func (p *Providers) ScoringRoute() (modelName, endpoint string) {
+	if p.config == nil {
+		return "", ""
+	}
+	cfg := p.config.LLM
+	route := normalizeProviderName(cfg.Provider) + "\x00" + strings.TrimRight(cfg.BaseURL, "/")
+	return cfg.Model, fmt.Sprintf("%x", sha256.Sum256([]byte(route)))
+}
+
+// WithScoringModel restores a previous model on the configured endpoint. A
+// rotated credential is only used with the service it was configured for.
+func (p *Providers) WithScoringModel(name string) (LLM, error) {
+	cfg := p.config.LLM
+	cfg.Model = name
+	factory := DefaultProviderRegistry().llm[normalizeProviderName(cfg.Provider)]
+	if factory == nil {
+		return nil, fmt.Errorf("no matching scoring provider")
+	}
+	return factory(cfg)
+}

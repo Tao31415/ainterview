@@ -21,6 +21,7 @@ type Message struct {
 
 // SessionSummary describes an ended session and its latest score.
 type SessionSummary struct {
+	ScoreState
 	ID        string
 	StartedAt time.Time
 	EndedAt   time.Time
@@ -45,6 +46,7 @@ type Score struct {
 // Store persists session text/metadata in SQLite and audio in files, with
 // real-time append (ADR 0003).
 type Store struct {
+	failedWrites sync.Map // session ID -> failed ScoreState not yet writable
 	// Serialize shutdown with background finalization so a late ASR result
 	// cannot replace a new process's checkpoint after this store closes.
 	finalizeMu  sync.Mutex
@@ -54,6 +56,7 @@ type Store struct {
 	sessionID   string
 	audioFile   *os.File
 	interrupted *Checkpoint
+	gaps        []MissingInput
 }
 
 // NewStore opens (or creates) the SQLite database and audio directory.
@@ -109,6 +112,13 @@ CREATE TABLE IF NOT EXISTS finalizations (
 	session_id TEXT PRIMARY KEY,
 	progress TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS scoring_jobs (
+    session_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    failure TEXT NOT NULL DEFAULT '',
+    conditions TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS messages (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	session_id TEXT,
@@ -130,6 +140,10 @@ CREATE TABLE IF NOT EXISTS dimension_scores (
 );`
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate: %w", err)
+	}
+	// A new process cannot finish an old provider call. Do not bill it again.
+	if _, err := s.db.Exec("UPDATE scoring_jobs SET status=?, failure=? WHERE status=?", ScoreFailed, "Core 重启中断了评分，请重试。", ScoreRunning); err != nil {
+		return fmt.Errorf("recover scoring: %w", err)
 	}
 	return nil
 }
@@ -153,7 +167,24 @@ func (s *Store) resumeOpenSession() error {
 	}
 	s.sessionID = id
 	s.audioFile = f
-	return s.loadCheckpoint(id)
+	if err := s.loadCheckpoint(id); err != nil {
+		return err
+	}
+	info, err := s.Finalization(id)
+	if err != nil {
+		return err
+	}
+	if s.interrupted != nil {
+		info = &s.interrupted.Finalization
+	}
+	if info != nil {
+		for _, gap := range info.Missing {
+			if gap.BeforeEnd {
+				s.gaps = append(s.gaps, gap)
+			}
+		}
+	}
+	return nil
 }
 
 // StartSession creates a new session record and opens its audio file, returning
@@ -196,6 +227,7 @@ func (s *Store) clearSession() {
 		s.audioFile = nil
 	}
 	s.interrupted = nil
+	s.gaps = nil
 	s.sessionID = ""
 }
 
@@ -238,7 +270,13 @@ func (s *Store) AppendAudio(data []byte) error {
 
 // Messages returns the persisted messages for a session, in order.
 func (s *Store) Messages(sessionID string) ([]Message, error) {
-	rows, err := s.db.Query(
+	return readMessages(s.db, sessionID)
+}
+
+func readMessages(q interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, sessionID string) ([]Message, error) {
+	rows, err := q.Query(
 		`SELECT id, role, content, created_at FROM messages WHERE session_id = ? ORDER BY id`,
 		sessionID,
 	)
@@ -267,7 +305,16 @@ func (s *Store) SaveScore(score Score) error {
 		return fmt.Errorf("save score: %w", err)
 	}
 	defer tx.Rollback()
+	if err := saveScore(tx, score); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
+func saveScore(tx *sql.Tx, score Score) error {
+	if score.CreatedAt.IsZero() {
+		score.CreatedAt = time.Now()
+	}
 	if _, err := tx.Exec(
 		`DELETE FROM dimension_scores WHERE session_id = ?`,
 		score.SessionID,
@@ -283,7 +330,7 @@ func (s *Store) SaveScore(score Score) error {
 
 	if _, err := tx.Exec(
 		`INSERT INTO scores (session_id, overall, created_at) VALUES (?, ?, ?)`,
-		score.SessionID, score.Overall, time.Now().UnixMilli(),
+		score.SessionID, score.Overall, score.CreatedAt.UnixMilli(),
 	); err != nil {
 		return fmt.Errorf("save score: %w", err)
 	}
@@ -295,14 +342,14 @@ func (s *Store) SaveScore(score Score) error {
 			return fmt.Errorf("save dimension score: %w", err)
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
-// Score returns the persisted scoring result for a session, if any.
-func (s *Store) Score(sessionID string) (Score, error) {
+// readScore reads both the total and its dimensions from the same snapshot.
+func readScore(tx *sql.Tx, sessionID string) (Score, error) {
 	var sc Score
 	var created int64
-	err := s.db.QueryRow(
+	err := tx.QueryRow(
 		`SELECT overall, created_at FROM scores WHERE session_id = ? ORDER BY id DESC LIMIT 1`,
 		sessionID,
 	).Scan(&sc.Overall, &created)
@@ -315,7 +362,7 @@ func (s *Store) Score(sessionID string) (Score, error) {
 	sc.SessionID = sessionID
 	sc.CreatedAt = time.UnixMilli(created)
 
-	rows, err := s.db.Query(
+	rows, err := tx.Query(
 		`SELECT name, score FROM dimension_scores WHERE session_id = ? ORDER BY id`,
 		sessionID,
 	)
@@ -369,8 +416,10 @@ func (s *Store) LatestEndedSessionID() (string, error) {
 // paired with its latest score when present.
 func (s *Store) ListSessions() ([]SessionSummary, error) {
 	rows, err := s.db.Query(`
-		SELECT s.id, s.started_at, s.ended_at, sc.overall
+		SELECT s.id, s.started_at, s.ended_at, sc.overall,
+			COALESCE(j.status,''), COALESCE(j.attempt,0), COALESCE(j.failure,'')
 		FROM sessions s
+		LEFT JOIN scoring_jobs j ON j.session_id = s.id
 		LEFT JOIN scores sc ON sc.id = (
 			SELECT id FROM scores WHERE session_id = s.id ORDER BY id DESC LIMIT 1
 		)
@@ -386,15 +435,19 @@ func (s *Store) ListSessions() ([]SessionSummary, error) {
 		var item SessionSummary
 		var started, ended int64
 		var overall sql.NullFloat64
-		if err := rows.Scan(&item.ID, &started, &ended, &overall); err != nil {
+		if err := rows.Scan(&item.ID, &started, &ended, &overall, &item.Status, &item.Attempt, &item.Error); err != nil {
 			return nil, fmt.Errorf("scan session: %w", err)
 		}
 		item.StartedAt = time.UnixMilli(started)
 		item.EndedAt = time.UnixMilli(ended)
 		if overall.Valid {
 			item.Scored = true
+			if item.Status == "" {
+				item.Status = ScoreSuccess
+			}
 			item.Overall = overall.Float64
 		}
+		item.ScoreState = s.visibleState(item.ID, item.ScoreState)
 		out = append(out, item)
 	}
 	return out, rows.Err()
