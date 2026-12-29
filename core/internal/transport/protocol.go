@@ -18,6 +18,7 @@ const (
 	FrameSessionIdle     FrameType = "session.idle"
 	FrameLLMDelta        FrameType = "llm.delta"
 	FrameLLMEnd          FrameType = "llm.done"
+	FrameChatAccepted    FrameType = "chat.accepted"
 	FrameAsrResult       FrameType = "asr.result"
 	FrameScoreResult     FrameType = "score.result"
 	FrameSessionSnapshot FrameType = "session.snapshot"
@@ -33,14 +34,21 @@ type Envelope struct {
 	Data any       `json:"data,omitempty"`
 }
 
+// SessionRef identifies the originating session for events without text.
+type SessionRef struct {
+	SessionID string `json:"session_id"`
+}
+
 // SessionStatus is the payload of a session.status event.
 type SessionStatus struct {
-	Status string `json:"status"`
+	Status    string `json:"status"`
+	SessionID string `json:"session_id"`
 }
 
 // ErrorPayload is the payload of an error event.
 type ErrorPayload struct {
-	Message string `json:"message"`
+	SessionID string `json:"session_id,omitempty"`
+	Message   string `json:"message"`
 }
 
 // ChatSendData is the payload of a chat.send control frame.
@@ -48,15 +56,10 @@ type ChatSendData struct {
 	Text string `json:"text"`
 }
 
-// LLMDeltaData is the payload of an llm.delta event (a streamed fragment).
-type LLMDeltaData struct {
-	Text string `json:"text"`
-}
-
-// AsrResultData is the payload of an asr.result event (a completed utterance
-// transcript).
-type AsrResultData struct {
-	Text string `json:"text"`
+// TurnTextData carries a persisted user input or a streamed assistant delta.
+type TurnTextData struct {
+	SessionID string `json:"session_id"`
+	Text      string `json:"text"`
 }
 
 // ScoreDimensionData is one rubric dimension in a score.result event.

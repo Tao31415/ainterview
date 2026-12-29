@@ -19,11 +19,10 @@ import (
 
 // Server handles WebSocket connections on the duplex channel.
 type Server struct {
-	llm           model.LLM
-	asr           model.ASR
-	tts           model.TTS
-	sess          *session.Session
-	store         *storage.Store
+	llm model.LLM
+	asr model.ASR
+	tts model.TTS
+	*Conversation
 	constraint    interview.Constraint
 	scorer        *analysis.Scorer
 	vadConfig     config.VADConfig
@@ -31,8 +30,8 @@ type Server struct {
 }
 
 // NewServer creates a transport server.
-func NewServer(llm model.LLM, asr model.ASR, tts model.TTS, sess *session.Session, store *storage.Store, constraint interview.Constraint, scorer *analysis.Scorer, vadCfg config.VADConfig, ttsSampleRate int) *Server {
-	return &Server{llm: llm, asr: asr, tts: tts, sess: sess, store: store, constraint: constraint, scorer: scorer, vadConfig: vadCfg, ttsSampleRate: ttsSampleRate}
+func NewServer(llm model.LLM, asr model.ASR, tts model.TTS, conversation *Conversation, constraint interview.Constraint, scorer *analysis.Scorer, vadCfg config.VADConfig, ttsSampleRate int) *Server {
+	return &Server{llm: llm, asr: asr, tts: tts, Conversation: conversation, constraint: constraint, scorer: scorer, vadConfig: vadCfg, ttsSampleRate: ttsSampleRate}
 }
 
 // Handle upgrades an HTTP request to a WebSocket connection and serves the
@@ -52,18 +51,24 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		log.Printf("transport: send hello: %v", err)
 		return
 	}
-	if err := writeEnvelope(ctx, conn, Envelope{Type: FrameSessionSnapshot, Data: s.snapshot()}); err != nil {
+	snapshot := s.snapshot()
+	if err := writeEnvelope(ctx, conn, Envelope{Type: FrameSessionSnapshot, Data: snapshot}); err != nil {
 		log.Printf("transport: send snapshot: %v", err)
 		return
 	}
 	// Browsers without WebCodecs select the 48kHz mono S16LE PCM fallback via
 	// /ws?audio=pcm; the default remains Opus packets.
 	pcmMode := r.URL.Query().Get("audio") == "pcm"
-	v, err := newVoicePipeline(conn, s.asr, s.tts, s.llm, s.sess, s.store, s.constraint, s.vadConfig, s.ttsSampleRate, pcmMode)
+	v, err := newVoicePipeline(conn, s.asr, s.tts, s.llm, s.Conversation, s.constraint, s.vadConfig, s.ttsSampleRate, pcmMode)
 	if err != nil {
 		log.Printf("transport: init voice pipeline: %v", err)
 		return
 	}
+
+	if snapshot.Status == StatusActive {
+		v.sessionID = snapshot.SessionID
+	}
+	defer v.disconnect()
 
 	for {
 		typ, data, err := conn.Read(ctx)
@@ -78,7 +83,7 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		}
 		var env Envelope
 		if err := json.Unmarshal(data, &env); err != nil {
-			_ = writeEnvelope(ctx, conn, Envelope{
+			_ = v.writeEnv(ctx, Envelope{
 				Type: FrameError,
 				Data: ErrorPayload{Message: "invalid frame: " + err.Error()},
 			})
@@ -91,6 +96,8 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 // snapshot builds the session state sent to every new connection. It prefers
 // the active session and falls back to the most recently ended session.
 func (s *Server) snapshot() SessionSnapshotData {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	sessionID := s.store.SessionID()
 	status := StatusIdle
 	if sessionID == "" {
@@ -121,21 +128,34 @@ func (s *Server) snapshot() SessionSnapshotData {
 func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope) {
 	switch env.Type {
 	case FrameSessionStart:
-		if _, err := s.store.StartSession(); err != nil {
-			log.Printf("transport: start session storage: %v", err)
+		id, err := s.start()
+		if err != nil {
+			v.fail(ctx, v.sessionID, err)
+			return
+		}
+		if id != v.sessionID {
+			if err := v.resetInput(); err != nil {
+				v.fail(ctx, v.sessionID, err)
+				return
+			}
+			v.sessionID = id
 		}
 		_ = v.writeEnv(ctx, Envelope{
 			Type: FrameSessionStatus,
-			Data: SessionStatus{Status: StatusActive},
+			Data: SessionStatus{Status: StatusActive, SessionID: id},
 		})
 	case FrameSessionEnd:
-		sessionID := s.store.SessionID()
-		s.sess.Reset()
-		if err := s.store.EndSession(); err != nil {
-			log.Printf("transport: end session storage: %v", err)
+		id := v.sessionID
+		ended, err := s.end(id)
+		if err != nil {
+			v.fail(ctx, v.sessionID, err)
+			return
 		}
-		_ = v.writeEnv(ctx, Envelope{Type: FrameSessionIdle})
-		go s.runScoring(sessionID, v)
+		v.sessionID = ""
+		_ = v.writeEnv(ctx, Envelope{Type: FrameSessionIdle, Data: SessionStatus{Status: StatusIdle, SessionID: id}})
+		if ended {
+			go s.runScoring(id, v)
+		}
 	case FrameScoreRerun:
 		s.handleScoreRerun(ctx, v)
 	case FrameChatSend:
@@ -188,7 +208,9 @@ func (s *Server) handleChat(ctx context.Context, v *voicePipeline, env Envelope)
 		return
 	}
 	text, _ := payload["text"].(string)
-	v.respond(ctx, text)
+	if !v.chat(text) {
+		_ = v.writeEnv(ctx, Envelope{Type: FrameError, Data: ErrorPayload{Message: "no active session on this connection"}})
+	}
 }
 
 // toModelMessages converts session messages to model messages.
@@ -212,17 +234,17 @@ func (s *Server) runScoring(sessionID string, v *voicePipeline) {
 
 	msgs, err := s.store.Messages(sessionID)
 	if err != nil {
-		s.reportScoreError(v, err)
+		s.reportScoreError(v, sessionID, err)
 		return
 	}
 	score, err := s.scorer.Score(ctx, sessionID, msgs)
 	if err != nil {
-		s.reportScoreError(v, err)
+		s.reportScoreError(v, sessionID, err)
 		return
 	}
 	score.CreatedAt = time.Now()
 	if err := s.store.SaveScore(score); err != nil {
-		s.reportScoreError(v, err)
+		s.reportScoreError(v, sessionID, err)
 		return
 	}
 	if v != nil {
@@ -234,12 +256,12 @@ func (s *Server) runScoring(sessionID string, v *voicePipeline) {
 }
 
 // reportScoreError logs a scoring failure and notifies the UI.
-func (s *Server) reportScoreError(v *voicePipeline, err error) {
+func (s *Server) reportScoreError(v *voicePipeline, sessionID string, err error) {
 	log.Printf("transport: scoring: %v", err)
 	if v != nil {
 		_ = v.writeEnv(context.Background(), Envelope{
 			Type: FrameError,
-			Data: ErrorPayload{Message: "scoring failed: " + err.Error()},
+			Data: ErrorPayload{SessionID: sessionID, Message: "scoring failed: " + err.Error()},
 		})
 	}
 }

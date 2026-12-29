@@ -1,7 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { type AudioPipe, createAudioPipe, preferredAudioFormat } from "./audio";
-import { type SessionSnapshotData, useTransport } from "./transport";
+import {
+  type Envelope,
+  type SessionSnapshotData,
+  type SessionStatusData,
+  useTransport,
+} from "./transport";
 
 interface RubricDimension {
   name: string;
@@ -175,17 +180,6 @@ async function fetchConfig(): Promise<AppConfig> {
   return res.json();
 }
 
-async function fetchScore(): Promise<ScoreResult | null> {
-  const res = await fetch("/score");
-  if (res.status === 404) {
-    return null;
-  }
-  if (!res.ok) {
-    throw new Error(`score fetch failed: ${res.status}`);
-  }
-  return res.json();
-}
-
 async function fetchSessions(): Promise<SessionSummary[]> {
   const res = await fetch("/sessions");
   if (!res.ok) {
@@ -209,7 +203,11 @@ export default function App() {
     refetchInterval: 3000,
   });
   const audioPipeRef = useRef<AudioPipe | null>(null);
-  const sendBinaryRef = useRef<(data: ArrayBuffer) => void>(() => {});
+  const [micOn, setMicOn] = useState(false);
+  const [events, setEvents] = useState<Envelope[]>([]);
+  const sessionRef = useRef("");
+  const activeRef = useRef(false);
+  const scoreRequest = useRef(0);
   const [message, setMessage] = useState("");
   const [audioError, setAudioError] = useState<string | null>(null);
   const [transcript, setTranscript] = useState<Turn[]>([]);
@@ -218,86 +216,84 @@ export default function App() {
   const [scoreError, setScoreError] = useState<string | null>(null);
   const [hasEndedSession, setHasEndedSession] = useState(false);
   const [sessionStatus, setSessionStatus] = useState("idle");
-  const [history, setHistory] = useState<SessionSummary[]>([]);
-  const [historyError, setHistoryError] = useState<string | null>(null);
-  const [selectedSession, setSelectedSession] = useState<SessionDetail | null>(
-    null,
-  );
-  const processedRef = useRef(0);
+  const [selectedId, setSelectedId] = useState("");
+  const historyQuery = useQuery({
+    queryKey: ["sessions"],
+    queryFn: fetchSessions,
+  });
+  const history = historyQuery.data ?? [];
+  const detailQuery = useQuery({
+    queryKey: ["session", selectedId],
+    queryFn: () => fetchSessionDetail(selectedId),
+    enabled: !!selectedId,
+  });
+  const selectedSession = detailQuery.data;
+  const historyError =
+    historyQuery.error?.message ?? detailQuery.error?.message;
   const turnIdRef = useRef(0);
   const scoringRef = useRef(false);
-
-  const { status, events, send, sendBinary } = useTransport((data) => {
-    audioPipeRef.current?.play(data);
+  const { status, send, sendBinary } = useTransport({
+    onEvent: receiveEvent,
+    onBinary(data) {
+      if (activeRef.current) audioPipeRef.current?.play(data);
+    },
+    onDisconnect() {
+      activeRef.current = false;
+      audioPipeRef.current?.stopPlayback();
+    },
   });
-  sendBinaryRef.current = sendBinary;
 
-  function getAudioPipe(): AudioPipe {
-    if (!audioPipeRef.current) {
-      audioPipeRef.current = createAudioPipe((data) =>
-        sendBinaryRef.current(data),
-      );
-    }
-    return audioPipeRef.current;
-  }
+  useEffect(() => () => audioPipeRef.current?.stop(), []);
 
   async function startAudio() {
+    if (!activeRef.current || audioPipeRef.current) return;
+    setAudioError(null);
+    const pipe = createAudioPipe((data) => {
+      if (activeRef.current && audioPipeRef.current === pipe) sendBinary(data);
+    });
+    audioPipeRef.current = pipe;
+    setMicOn(true);
     try {
-      setAudioError(null);
-      await getAudioPipe().start();
+      await pipe.start();
     } catch (err) {
+      if (audioPipeRef.current !== pipe) return;
+      stopAudio();
       setAudioError(err instanceof Error ? err.message : String(err));
     }
   }
 
   function stopAudio() {
     audioPipeRef.current?.stop();
+    audioPipeRef.current = null;
+    setMicOn(false);
   }
 
   function sendChat() {
     const text = message.trim();
-    if (text && status === "open") {
+    if (text && status === "open" && activeRef.current) {
       send({ type: "chat.send", data: { text } });
       setMessage("");
-      setTranscript((prev) => [
-        ...prev,
-        { id: ++turnIdRef.current, role: "user", text },
-      ]);
     }
   }
 
-  function startSession() {
-    setTranscript([]);
-    processedRef.current = events.length;
-    send({ type: "session.start" });
+  function endSession() {
+    if (!activeRef.current) return;
+    activeRef.current = false;
+    stopAudio();
+    send({ type: "session.end" });
   }
 
-  function rerunScore() {
-    if (status !== "open" || scoring) {
-      return;
-    }
+  function beginScoring() {
+    scoreRequest.current++;
     setScoreError(null);
     scoringRef.current = true;
     setScoring(true);
-    send({ type: "score.rerun" });
   }
 
-  const reloadHistory = useCallback(async () => {
-    try {
-      setHistory(await fetchSessions());
-      setHistoryError(null);
-    } catch (err) {
-      setHistoryError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
-
-  async function openSession(sessionID: string) {
-    try {
-      setHistoryError(null);
-      setSelectedSession(await fetchSessionDetail(sessionID));
-    } catch (err) {
-      setHistoryError(err instanceof Error ? err.message : String(err));
-    }
+  function rerunScore() {
+    if (status !== "open" || scoring || activeRef.current) return;
+    beginScoring();
+    send({ type: "score.rerun" });
   }
 
   const bargeInCount = useMemo(
@@ -310,118 +306,122 @@ export default function App() {
     queryFn: fetchConfig,
   });
 
-  useEffect(() => {
-    let cancelled = false;
-    fetchScore()
-      .then((data) => {
-        if (cancelled) {
-          return;
-        }
-        setScore(data);
-        if (data) {
-          setHasEndedSession(true);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setScoreError(err instanceof Error ? err.message : String(err));
-        }
-      });
-    reloadHistory();
-    return () => {
-      cancelled = true;
-    };
-  }, [reloadHistory]);
-
-  useEffect(() => {
-    for (let i = processedRef.current; i < events.length; i++) {
-      const env = events[i];
-      if (env.type === "session.snapshot") {
-        const data = env.data as SessionSnapshotData | undefined;
-        if (data) {
-          setTranscript(
-            data.messages.map((message) => ({
-              id: ++turnIdRef.current,
-              role: message.role,
-              text: message.text,
-            })),
-          );
-          setSessionStatus(data.status);
-          if (data.status === "idle" && data.session_id !== "") {
-            setHasEndedSession(true);
-          }
-          scoringRef.current = false;
-          setScoring(false);
-          setScoreError(null);
-          fetchScore()
-            .then((latest) => {
-              setScore(latest);
-              if (latest) {
-                setHasEndedSession(true);
-              }
-            })
-            .catch((err) => {
-              setScoreError(err instanceof Error ? err.message : String(err));
-            });
-          reloadHistory();
-        }
-      } else if (env.type === "session.status") {
-        const data = env.data as { status?: string } | undefined;
-        if (data?.status) {
-          setSessionStatus(data.status);
-        }
-      } else if (env.type === "asr.result") {
-        const text = (env.data as { text?: string } | undefined)?.text ?? "";
-        if (text) {
-          setTranscript((prev) => [
-            ...prev,
-            { id: ++turnIdRef.current, role: "user", text },
-          ]);
-        }
-      } else if (env.type === "llm.delta") {
-        const text = (env.data as { text?: string } | undefined)?.text ?? "";
-        setTranscript((prev) => {
-          const next = [...prev];
-          const last = next[next.length - 1];
-          if (last && last.role === "assistant") {
-            next[next.length - 1] = { ...last, text: last.text + text };
-          } else {
-            next.push({
-              id: ++turnIdRef.current,
-              role: "assistant",
-              text,
-            });
-          }
-          return next;
+  function restoreSession(data: SessionStatusData, messages: Turn[]) {
+    const active = data.status === "active";
+    if (!active || data.session_id !== sessionRef.current) {
+      stopAudio();
+      setAudioError(null);
+      setMessage("");
+      setSelectedId("");
+    }
+    sessionRef.current = data.session_id;
+    activeRef.current = active;
+    setSessionStatus(data.status);
+    setTranscript(messages);
+    const ended = !active && data.session_id !== "";
+    setHasEndedSession(ended);
+    scoringRef.current = false;
+    setScoring(false);
+    setScoreError(null);
+    const request = ++scoreRequest.current;
+    setScore(ended ? undefined : null);
+    if (ended) {
+      fetchSessionDetail(data.session_id)
+        .then((detail) => {
+          if (request === scoreRequest.current) setScore(detail.score);
+        })
+        .catch((err) => {
+          if (request === scoreRequest.current)
+            setScoreError(err instanceof Error ? err.message : String(err));
         });
-      } else if (env.type === "barge-in") {
-        audioPipeRef.current?.stopPlayback();
-      } else if (env.type === "score.result") {
-        const data = env.data as ScoreResult | undefined;
-        if (data) {
-          setScore(data);
-          setHasEndedSession(true);
-          scoringRef.current = false;
-          setScoring(false);
-          setScoreError(null);
-          reloadHistory();
+    }
+    void historyQuery.refetch();
+  }
+
+  // Process control and binary frames in arrival order. React may batch the
+  // render, so the session and playback gates must change synchronously.
+  function receiveEvent(env: Envelope) {
+    if (env.type === "session.snapshot") {
+      const data = env.data as SessionSnapshotData;
+      restoreSession(
+        data,
+        data.messages.map(({ role, text }) => ({
+          id: ++turnIdRef.current,
+          role,
+          text,
+        })),
+      );
+      setEvents([env]);
+      return;
+    }
+    if (env.type === "session.status") {
+      const data = env.data as SessionStatusData;
+      if (data.session_id !== sessionRef.current) {
+        restoreSession(data, []);
+        setEvents([env]);
+      }
+      return;
+    }
+    const data = env.data as
+      | { session_id?: string; text?: string; message?: string }
+      | undefined;
+    if (env.type === "score.result") {
+      void historyQuery.refetch();
+      if (data?.session_id === selectedId) void detailQuery.refetch();
+    }
+    if (data?.session_id && data.session_id !== sessionRef.current) return;
+    setEvents((prev) => [...prev, env]);
+    switch (env.type) {
+      case "chat.accepted":
+      case "asr.result": {
+        const text = data?.text;
+        if (text) {
+          const turn = { id: ++turnIdRef.current, role: "user", text };
+          setTranscript((prev) => [...prev, turn]);
         }
-      } else if (env.type === "session.idle") {
+        break;
+      }
+      case "llm.delta": {
+        const text = data?.text ?? "";
+        const id = ++turnIdRef.current;
+        setTranscript((prev) => {
+          const last = prev.at(-1);
+          if (last?.role === "assistant") {
+            return [...prev.slice(0, -1), { ...last, text: last.text + text }];
+          }
+          return [...prev, { id, role: "assistant", text }];
+        });
+        break;
+      }
+      case "barge-in":
+        audioPipeRef.current?.stopPlayback();
+        break;
+      case "session.idle":
+        activeRef.current = false;
+        stopAudio();
         setSessionStatus("idle");
         setHasEndedSession(true);
-        scoringRef.current = true;
-        setScoring(true);
-        setScoreError(null);
-      } else if (env.type === "error" && scoringRef.current) {
-        const message =
-          (env.data as { message?: string } | undefined)?.message ?? "评分失败";
-        setScoreError(message);
+        beginScoring();
+        void historyQuery.refetch();
+        break;
+      case "score.result":
+        scoreRequest.current++;
+        setScore(env.data as ScoreResult);
         scoringRef.current = false;
         setScoring(false);
-      }
-      processedRef.current = i + 1;
+        setScoreError(null);
+        break;
+      case "error":
+        if (scoringRef.current) {
+          setScoreError(data?.message ?? "评分失败");
+          scoringRef.current = false;
+          setScoring(false);
+        }
+        break;
     }
-  }, [events, reloadHistory]);
+  }
+
+  const active = status === "open" && sessionStatus === "active";
 
   return (
     <main className="container">
@@ -447,14 +447,14 @@ export default function App() {
               : "已断开"}
       </p>
       <p>会话状态：{sessionStatus === "active" ? "进行中" : "空闲"}</p>
-      <button type="button" onClick={startSession} disabled={status !== "open"}>
-        开始会话
-      </button>
       <button
         type="button"
-        onClick={() => send({ type: "session.end" })}
-        disabled={status !== "open"}
+        onClick={() => send({ type: "session.start" })}
+        disabled={status !== "open" || active}
       >
+        开始会话
+      </button>
+      <button type="button" onClick={endSession} disabled={!active}>
         结束会话
       </button>
 
@@ -465,10 +465,10 @@ export default function App() {
           ? "PCM 48kHz 回退"
           : "Opus 48kHz（WebCodecs）"}
       </p>
-      <button type="button" onClick={startAudio}>
+      <button type="button" onClick={startAudio} disabled={!active || micOn}>
         开启麦克风
       </button>
-      <button type="button" onClick={stopAudio}>
+      <button type="button" onClick={stopAudio} disabled={!micOn}>
         关闭麦克风
       </button>
       <p data-testid="barge-in">
@@ -485,12 +485,13 @@ export default function App() {
         type="text"
         value={message}
         placeholder="输入消息…"
+        disabled={!active}
         onChange={(e) => setMessage(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") sendChat();
         }}
       />
-      <button type="button" onClick={sendChat} disabled={status !== "open"}>
+      <button type="button" onClick={sendChat} disabled={!active}>
         发送
       </button>
 
@@ -558,7 +559,7 @@ export default function App() {
                 <button
                   type="button"
                   className="history-item"
-                  onClick={() => openSession(item.session_id)}
+                  onClick={() => setSelectedId(item.session_id)}
                 >
                   {new Date(item.ended_at).toLocaleString()} ·{" "}
                   {item.scored ? `总分 ${item.overall.toFixed(1)}` : "未评分"}
@@ -593,7 +594,7 @@ export default function App() {
                 </li>
               ))}
             </ul>
-            <button type="button" onClick={() => setSelectedSession(null)}>
+            <button type="button" onClick={() => setSelectedId("")}>
               关闭
             </button>
           </div>

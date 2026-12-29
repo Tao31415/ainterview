@@ -6,6 +6,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 
@@ -14,7 +15,6 @@ import (
 	"github.com/Tao31415/ainterview/core/internal/interview"
 	"github.com/Tao31415/ainterview/core/internal/model"
 	"github.com/Tao31415/ainterview/core/internal/session"
-	"github.com/Tao31415/ainterview/core/internal/storage"
 )
 
 // voicePipeline orchestrates the speech path for a single connection: uplink
@@ -25,21 +25,21 @@ import (
 type voicePipeline struct {
 	conn          *websocket.Conn
 	writeMu       sync.Mutex
+	vadConfig     config.VADConfig
 	segmenter     *audio.Segmenter
-	encoder       *audio.OpusEncoder
 	decoder       *audio.OpusDecoder
 	sampleRate    int
 	ttsSampleRate int
 	asr           model.ASR
 	llm           model.LLM
 	tts           model.TTS
-	sess          *session.Session
-	store         *storage.Store
-	constraint    interview.Constraint
-	pcmMode       bool
-	pcmUplink     *audio.StreamResampler
-	respCancel    context.CancelFunc
-	respDone      chan struct{}
+	*Conversation
+	sessionID  string
+	constraint interview.Constraint
+	pcmMode    bool
+	pcmUplink  *audio.StreamResampler
+	partial    *input
+	respCancel context.CancelFunc
 }
 
 func newVoicePipeline(
@@ -47,49 +47,51 @@ func newVoicePipeline(
 	asr model.ASR,
 	tts model.TTS,
 	llm model.LLM,
-	sess *session.Session,
-	store *storage.Store,
+	conversation *Conversation,
 	constraint interview.Constraint,
 	vadCfg config.VADConfig,
 	ttsSampleRate int,
 	pcmMode bool,
 ) (*voicePipeline, error) {
-	encoder, err := audio.NewOpusEncoder()
-	if err != nil {
-		return nil, err
-	}
-	decoder, err := audio.NewOpusDecoder(vadCfg.SampleRate)
-	if err != nil {
-		return nil, err
-	}
 	if ttsSampleRate <= 0 {
 		ttsSampleRate = 24000
 	}
 	v := &voicePipeline{
 		conn:          conn,
-		segmenter:     audio.NewSegmenter(vadCfg),
-		encoder:       encoder,
-		decoder:       decoder,
+		vadConfig:     vadCfg,
 		sampleRate:    vadCfg.SampleRate,
 		ttsSampleRate: ttsSampleRate,
 		asr:           asr,
 		tts:           tts,
 		llm:           llm,
-		sess:          sess,
-		store:         store,
+		Conversation:  conversation,
 		constraint:    constraint,
 		pcmMode:       pcmMode,
 	}
-	if pcmMode {
-		v.pcmUplink = audio.NewStreamResampler(audio.OpusSampleRate, vadCfg.SampleRate)
+	return v, v.resetInput()
+}
+
+// Decoder history, fractional PCM samples and unfinished speech belong to
+// exactly one session, even when the WebSocket is reused.
+func (v *voicePipeline) resetInput() error {
+	v.partial = nil
+	v.segmenter = audio.NewSegmenter(v.vadConfig)
+	if v.pcmMode {
+		v.pcmUplink = audio.NewStreamResampler(audio.OpusSampleRate, v.sampleRate)
+		return nil
 	}
-	return v, nil
+	var err error
+	v.decoder, err = audio.NewOpusDecoder(v.sampleRate)
+	return err
 }
 
 // feed decodes one uplink Opus packet (or accepts one 48kHz PCM fallback
 // chunk), appends the decoded PCM to storage, feeds the segmenter, emits
 // barge-in on speech onset, and starts a response when an utterance completes.
 func (v *voicePipeline) feed(ctx context.Context, frame []byte) {
+	if v.sessionID == "" {
+		return
+	}
 	var pcm []byte
 	if v.pcmMode {
 		pcm = v.pcmUplink.Feed(frame)
@@ -97,73 +99,95 @@ func (v *voicePipeline) feed(ctx context.Context, frame []byte) {
 		var err error
 		pcm, err = v.decoder.Decode(frame)
 		if err != nil {
-			v.writeEnv(ctx, Envelope{Type: FrameError, Data: ErrorPayload{Message: err.Error()}})
+			v.fail(ctx, v.sessionID, err)
 			return
 		}
 	}
 	if len(pcm) == 0 {
 		return
 	}
-	if err := v.store.AppendAudio(pcm); err != nil {
+	v.mu.Lock()
+	if v.store.SessionID() != v.sessionID {
+		v.mu.Unlock()
+		return
+	}
+	err := v.store.AppendAudio(pcm)
+	v.mu.Unlock()
+	if err != nil {
 		log.Printf("transport: persist audio: %v", err)
 	}
 	onset, utterance := v.segmenter.Append(pcm)
 	if onset {
-		v.bargeIn()
+		if v.partial == nil {
+			v.partial = v.acceptInput()
+		}
+		if v.partial != nil {
+			_ = v.writeEnv(v.partial.lifetime, Envelope{Type: FrameBargeIn, Data: SessionRef{SessionID: v.partial.sessionID}})
+		}
 	}
-	if len(utterance) > 0 {
-		v.startResponse(ctx, utterance)
+	if len(utterance) > 0 && v.partial != nil {
+		in := v.partial
+		v.partial = nil
+		go func() {
+			text, err := v.asr.Transcribe(in.lifetime, audio.EncodeWAV(utterance, v.sampleRate))
+			in.finish(func() { v.publish(in, FrameAsrResult, text, err) })
+		}()
 	}
 }
 
-// bargeIn stops any in-flight response (cancelling TTS synthesis) and signals
-// the UI to stop playback (ADR 0004).
-func (v *voicePipeline) bargeIn() {
-	v.cancelResponse()
-	v.writeEnv(context.Background(), Envelope{Type: FrameBargeIn})
+func (v *voicePipeline) acceptInput() *input {
+	in := v.accept(v.sessionID)
+	if in != nil {
+		v.respCancel = in.cancelReply
+	}
+	return in
 }
 
-// startResponse runs the ASR → LLM → TTS chain for a completed utterance in a
-// goroutine so the read loop keeps feeding audio.
-func (v *voicePipeline) startResponse(ctx context.Context, pcm []byte) {
-	v.cancelResponse()
-	respCtx, cancel := context.WithCancel(ctx)
-	v.respCancel = cancel
-	v.respDone = make(chan struct{})
-	go func() {
-		defer close(v.respDone)
-		v.processUtterance(respCtx, pcm)
-	}()
-}
-
-// cancelResponse cancels and waits for the in-flight response to finish.
-func (v *voicePipeline) cancelResponse() {
+func (v *voicePipeline) disconnect() {
 	if v.respCancel != nil {
 		v.respCancel()
-		<-v.respDone
-		v.respCancel = nil
-		v.respDone = nil
+	}
+	if v.partial != nil {
+		// No more microphone frames can complete this reservation.
+		v.partial.finish(nil)
 	}
 }
 
-// processUtterance transcribes a completed utterance and drives the response.
-func (v *voicePipeline) processUtterance(ctx context.Context, pcm []byte) {
-	wav := audio.EncodeWAV(pcm, v.sampleRate)
-	text, err := v.asr.Transcribe(ctx, wav)
+func (v *voicePipeline) chat(text string) bool {
+	in := v.acceptInput()
+	if in == nil {
+		return false
+	}
+	in.finish(func() { v.publish(in, FrameChatAccepted, text, nil) })
+	return true
+}
+
+func (v *voicePipeline) publish(in *input, kind FrameType, text string, err error) {
 	if err != nil {
-		v.fail(ctx, err)
+		v.fail(in.lifetime, in.sessionID, err)
 		return
 	}
-	v.writeEnv(ctx, Envelope{Type: FrameAsrResult, Data: AsrResultData{Text: text}})
-	v.respond(ctx, text)
+	conv, err := v.commit(in.lifetime, in.sessionID, "user", text)
+	if err != nil {
+		v.fail(in.lifetime, in.sessionID, err)
+		return
+	}
+	if err := v.writeEnv(in.lifetime, Envelope{Type: kind, Data: TurnTextData{SessionID: in.sessionID, Text: text}}); err != nil {
+		return
+	}
+	if in.reply.Err() == nil {
+		go v.respond(in, conv)
+	}
 }
 
-// respond takes a user text turn, drives the LLM, and synthesizes the reply
-// for downlink playback. Shared by the ASR path and the text chat.send path.
-func (v *voicePipeline) respond(ctx context.Context, userText string) {
-	v.sess.AddMessage("user", userText)
-	_ = v.store.SaveMessage("user", userText)
-	conv := v.sess.BuildContext()
+// Only the interviewer is interrupted by new input. The user's turn has
+// already been committed independently of this reply.
+func (v *voicePipeline) respond(in *input, conv session.Context) {
+	ctx := in.reply
+	defer in.cancelReply()
+	if ctx.Err() != nil {
+		return
+	}
 	system := v.constraint.SystemPrompt()
 	if conv.Summary != "" {
 		system += "\n\nConversation summary:\n" + conv.Summary
@@ -171,44 +195,55 @@ func (v *voicePipeline) respond(ctx context.Context, userText string) {
 
 	var response strings.Builder
 	err := v.llm.StreamChat(ctx, system, toModelMessages(conv.Messages), func(delta string) error {
-		response.WriteString(delta)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return v.writeEnv(ctx, Envelope{Type: FrameLLMDelta, Data: LLMDeltaData{Text: delta}})
+		response.WriteString(delta)
+		return v.writeEnv(ctx, Envelope{Type: FrameLLMDelta, Data: TurnTextData{SessionID: in.sessionID, Text: delta}})
 	})
 	if err != nil {
-		v.fail(ctx, err)
+		v.fail(ctx, in.sessionID, err)
 		return
 	}
-	v.sess.AddMessage("assistant", response.String())
-	_ = v.store.SaveMessage("assistant", response.String())
-	v.writeEnv(ctx, Envelope{Type: FrameLLMEnd})
+	_, err = v.commit(ctx, in.sessionID, "assistant", response.String())
+	if err != nil {
+		v.fail(ctx, in.sessionID, err)
+		return
+	}
+	if err := v.writeEnv(ctx, Envelope{Type: FrameLLMEnd, Data: SessionRef{SessionID: in.sessionID}}); err != nil {
+		return
+	}
 
 	if streamer, ok := v.tts.(model.StreamingTTS); ok {
 		if err := v.streamTTS(ctx, streamer, response.String()); err != nil {
-			v.fail(ctx, err)
+			v.fail(ctx, in.sessionID, err)
 		}
 		return
 	}
 	audioData, err := v.tts.Synthesize(ctx, response.String())
 	if err != nil {
-		v.fail(ctx, err)
+		v.fail(ctx, in.sessionID, err)
 		return
 	}
 	if ctx.Err() != nil {
 		return
 	}
 	pcm48k := audio.ResampleLinear(audioData, v.ttsSampleRate, audio.OpusSampleRate)
-	if v.pcmMode {
-		if err := v.writeBinary(ctx, pcm48k); err != nil {
-			return
-		}
+	if len(pcm48k) == 0 {
 		return
 	}
-	packets, err := v.encoder.Encode(pcm48k)
+	if v.pcmMode {
+		_ = v.writeBinary(ctx, pcm48k)
+		return
+	}
+	encoder, err := audio.NewOpusEncoder()
 	if err != nil {
-		v.fail(ctx, err)
+		v.fail(ctx, in.sessionID, err)
+		return
+	}
+	packets, err := encoder.Encode(pcm48k)
+	if err != nil {
+		v.fail(ctx, in.sessionID, err)
 		return
 	}
 	for _, packet := range packets {
@@ -282,12 +317,8 @@ func (v *voicePipeline) streamTTS(ctx context.Context, streamer model.StreamingT
 	return writePackets(packets)
 }
 
-// fail reports an error unless the context was cancelled by a barge-in.
-func (v *voicePipeline) fail(ctx context.Context, err error) {
-	if ctx.Err() != nil {
-		return
-	}
-	v.writeEnv(ctx, Envelope{Type: FrameError, Data: ErrorPayload{Message: err.Error()}})
+func (v *voicePipeline) fail(ctx context.Context, id string, err error) {
+	_ = v.writeEnv(ctx, Envelope{Type: FrameError, Data: ErrorPayload{SessionID: id, Message: err.Error()}})
 }
 
 func (v *voicePipeline) writeEnv(ctx context.Context, env Envelope) error {
@@ -295,13 +326,22 @@ func (v *voicePipeline) writeEnv(ctx context.Context, env Envelope) error {
 	if err != nil {
 		return err
 	}
-	v.writeMu.Lock()
-	defer v.writeMu.Unlock()
-	return v.conn.Write(ctx, websocket.MessageText, data)
+	return v.write(ctx, websocket.MessageText, data)
 }
 
 func (v *voicePipeline) writeBinary(ctx context.Context, data []byte) error {
+	return v.write(ctx, websocket.MessageBinary, data)
+}
+
+// Cancelling a Write in progress closes the WebSocket. Check the turn under
+// writeMu and let an already started frame finish before the next boundary.
+func (v *voicePipeline) write(ctx context.Context, kind websocket.MessageType, data []byte) error {
 	v.writeMu.Lock()
 	defer v.writeMu.Unlock()
-	return v.conn.Write(ctx, websocket.MessageBinary, data)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return v.conn.Write(writeCtx, kind, data)
 }

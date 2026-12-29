@@ -59,6 +59,9 @@ func NewStore(dbPath, audioDir string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
+	// SQLite has one writer. Queue local operations on one connection so a
+	// background score cannot contend with the next session's writes.
+	db.SetMaxOpenConns(1)
 	if err := db.Ping(); err != nil {
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
@@ -331,7 +334,7 @@ func (s *Store) LatestScore() (Score, error) {
 func (s *Store) LatestEndedSessionID() (string, error) {
 	var id string
 	err := s.db.QueryRow(
-		`SELECT id FROM sessions WHERE ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT 1`,
+		`SELECT id FROM sessions WHERE ended_at IS NOT NULL ORDER BY ended_at DESC, rowid DESC LIMIT 1`,
 	).Scan(&id)
 	if err == sql.ErrNoRows {
 		return "", nil
@@ -352,7 +355,7 @@ func (s *Store) ListSessions() ([]SessionSummary, error) {
 			SELECT id FROM scores WHERE session_id = s.id ORDER BY id DESC LIMIT 1
 		)
 		WHERE s.ended_at IS NOT NULL
-		ORDER BY s.ended_at DESC, s.started_at DESC
+		ORDER BY s.ended_at DESC, s.rowid DESC
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("query sessions: %w", err)

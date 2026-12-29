@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -135,7 +136,7 @@ func decodeOpusPacket(t *testing.T, packet []byte, sampleRate int) []byte {
 func newTestServer(t *testing.T) *websocket.Conn {
 	t.Helper()
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -254,7 +255,7 @@ func TestTransportHandshakeAndControlFrames(t *testing.T) {
 
 func TestTransportSnapshotRestoresActiveSession(t *testing.T) {
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 	url := "ws" + srv.URL[len("http"):] + "/ws"
 
@@ -311,7 +312,7 @@ func TestTransportSnapshotRestoresActiveSession(t *testing.T) {
 
 func TestTransportSnapshotRestoresLatestEndedSession(t *testing.T) {
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 	url := "ws" + srv.URL[len("http"):] + "/ws"
 
@@ -366,6 +367,7 @@ func TestTransportUnknownFrameReturnsError(t *testing.T) {
 func TestTransportVoiceTurn(t *testing.T) {
 	conn := newTestServer(t)
 	_ = readEnvelope(t, conn) // hello
+	startTestSession(t, conn)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -423,7 +425,7 @@ func TestTransportVoiceTurn(t *testing.T) {
 func TestTransportPCMVoiceTurn(t *testing.T) {
 	store := newTestStore(t)
 	ttsAudio := []byte{0xAA, 0xBB}
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello pcm"}, fakeTTS{ttsAudio}, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello pcm"}, fakeTTS{ttsAudio}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws?audio=pcm"
@@ -511,6 +513,7 @@ func TestTransportPCMVoiceTurn(t *testing.T) {
 func TestTransportBargeInOnSpeechAudio(t *testing.T) {
 	conn := newTestServer(t)
 	_ = readEnvelope(t, conn) // hello
+	startTestSession(t, conn)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -529,6 +532,7 @@ func TestTransportBargeInOnSpeechAudio(t *testing.T) {
 func TestTransportChatStreamsLLM(t *testing.T) {
 	conn := newTestServer(t)
 	_ = readEnvelope(t, conn) // hello
+	startTestSession(t, conn)
 
 	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "hi"}})
 
@@ -575,7 +579,7 @@ func TestTransportChatUsesInterviewConstraintPrompt(t *testing.T) {
 		QuestionBank: []string{"Explain your hardest project."},
 	}
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, constraint, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), constraint, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -587,6 +591,7 @@ func TestTransportChatUsesInterviewConstraintPrompt(t *testing.T) {
 	}
 	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
 	_ = readEnvelope(t, conn) // hello
+	startTestSession(t, conn)
 
 	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "hi"}})
 	for {
@@ -609,7 +614,7 @@ func TestTransportChatUsesInterviewConstraintPrompt(t *testing.T) {
 func TestTransportChatUsesSessionContext(t *testing.T) {
 	llm := &recordingLLM{}
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(llm, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -621,6 +626,7 @@ func TestTransportChatUsesSessionContext(t *testing.T) {
 	}
 	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
 	_ = readEnvelope(t, conn) // hello
+	startTestSession(t, conn)
 
 	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "first"}})
 	for {
@@ -654,7 +660,7 @@ func TestTransportChatUsesSessionContext(t *testing.T) {
 
 func TestTransportPersistsChatAndAudio(t *testing.T) {
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -721,7 +727,7 @@ func (scoringLLM) StreamChat(_ context.Context, _ string, _ []model.Message, onD
 func TestTransportScoresSessionOnEnd(t *testing.T) {
 	store := newTestStore(t)
 	scorer := analysis.NewScorer(scoringLLM{}, nil)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -797,7 +803,7 @@ func TestTransportScoreRerun(t *testing.T) {
 	store := newTestStore(t)
 	llm := &countingScoringLLM{}
 	scorer := analysis.NewScorer(llm, nil)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -853,7 +859,7 @@ func TestTransportScoreRerun(t *testing.T) {
 func TestTransportScoreRerunWithoutEndedSession(t *testing.T) {
 	store := newTestStore(t)
 	scorer := analysis.NewScorer(scoringLLM{}, nil)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -886,7 +892,7 @@ func (failingScoringLLM) StreamChat(_ context.Context, _ string, _ []model.Messa
 func TestTransportScoringFailureEmitsError(t *testing.T) {
 	store := newTestStore(t)
 	scorer := analysis.NewScorer(failingScoringLLM{}, nil)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, session.NewSession(0), store, interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, fakeTTS{[]byte{0xAA, 0xBB}}, NewConversation(session.NewSession(0), store), interview.Constraint{}, scorer, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -932,7 +938,7 @@ func (b *blockingTTS) Synthesize(ctx context.Context, _ string) ([]byte, error) 
 func TestTransportBargeInCancelsInFlightTTS(t *testing.T) {
 	tts := &blockingTTS{started: make(chan struct{}), cancelled: make(chan struct{})}
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, tts, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, tts, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -944,6 +950,7 @@ func TestTransportBargeInCancelsInFlightTTS(t *testing.T) {
 	}
 	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
 	_ = readEnvelope(t, conn) // hello
+	startTestSession(t, conn)
 
 	silent := make([]int16, audio.OpusFrameSamples)
 	frames := encodeOpusFrames(t, [][]int16{testSpeechSamples(), silent, silent, silent, testSpeechSamples()})
@@ -1012,7 +1019,7 @@ func (g *gatedStreamingTTS) StreamSynthesize(ctx context.Context, _ string, onCh
 func TestTransportStreamsTTSBeforeCompletion(t *testing.T) {
 	tts := &gatedStreamingTTS{started: make(chan struct{}), proceed: make(chan struct{})}
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, tts, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, tts, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws"
@@ -1024,6 +1031,7 @@ func TestTransportStreamsTTSBeforeCompletion(t *testing.T) {
 	}
 	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
 	_ = readEnvelope(t, conn) // hello
+	startTestSession(t, conn)
 
 	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "hi"}})
 	for {
@@ -1052,7 +1060,7 @@ func TestTransportStreamsTTSBeforeCompletion(t *testing.T) {
 func TestTransportStreamsPCMTTSBeforeCompletion(t *testing.T) {
 	tts := &gatedStreamingTTS{started: make(chan struct{}), proceed: make(chan struct{})}
 	store := newTestStore(t)
-	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, tts, session.NewSession(0), store, interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
+	srv := httptest.NewServer(http.HandlerFunc(NewServer(fakeLLM{}, fakeASR{"hello voice"}, tts, NewConversation(session.NewSession(0), store), interview.Constraint{}, nil, testVADConfig(), 24000).Handle))
 	t.Cleanup(srv.Close)
 
 	url := "ws" + srv.URL[len("http"):] + "/ws?audio=pcm"
@@ -1064,6 +1072,7 @@ func TestTransportStreamsPCMTTSBeforeCompletion(t *testing.T) {
 	}
 	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
 	_ = readEnvelope(t, conn) // hello
+	startTestSession(t, conn)
 
 	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "hi"}})
 	for {
@@ -1087,4 +1096,470 @@ func TestTransportStreamsPCMTTSBeforeCompletion(t *testing.T) {
 		t.Fatalf("expected TTS stream to be in progress when PCM arrived")
 	}
 	close(tts.proceed)
+}
+
+func startTestSession(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+	if got := readEnvelope(t, conn); got.Type != FrameSessionStatus {
+		t.Fatalf("expected active session, got %+v", got)
+	}
+}
+
+// A slow provider can finish work even after its client has cancelled the
+// request. Keep the release signal separate from cancellation.
+type heldASR struct {
+	requests chan chan string
+	returned chan error
+}
+
+func newHeldASR() *heldASR {
+	return &heldASR{make(chan chan string, 4), make(chan error, 4)}
+}
+
+func (a *heldASR) Transcribe(ctx context.Context, _ []byte) (string, error) {
+	release := make(chan string, 1)
+	a.requests <- release
+	text := <-release
+	a.returned <- ctx.Err()
+	return text, nil
+}
+
+func receive[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout waiting for provider")
+		var zero T
+		return zero
+	}
+}
+
+func voiceServer(t *testing.T, mode string, asr model.ASR, llm model.LLM, tts model.TTS, scorer *analysis.Scorer) string {
+	t.Helper()
+	server := NewServer(llm, asr, tts, NewConversation(session.NewSession(0), newTestStore(t)), interview.Constraint{}, scorer, testVADConfig(), 24000)
+	srv := httptest.NewServer(http.HandlerFunc(server.Handle))
+	t.Cleanup(srv.Close)
+	return "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws?audio=" + mode
+}
+
+func connectVoice(t *testing.T, url string) (*websocket.Conn, SessionSnapshotData) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.CloseNow() })
+	expectEvent(t, conn, FrameHello)
+	return conn, readSnapshot(t, conn)
+}
+
+// Unlike readEnvelope, this must also catch stray downlink audio.
+func expectEvent(t *testing.T, conn *websocket.Conn, want FrameType) Envelope {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	typ, data, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("waiting for %s: %v", want, err)
+	}
+	if typ != websocket.MessageText {
+		t.Fatalf("unexpected audio before %s", want)
+	}
+	var env Envelope
+	if err := json.Unmarshal(data, &env); err != nil || env.Type != want {
+		t.Fatalf("expected %s, got %s", want, data)
+	}
+	return env
+}
+
+func sendVoice(t *testing.T, conn *websocket.Conn, mode string, speech, silence int) {
+	t.Helper()
+	var frames [][]int16
+	for range speech {
+		frames = append(frames, testSpeechSamples())
+	}
+	for range silence {
+		frames = append(frames, make([]int16, audio.OpusFrameSamples))
+	}
+	var packets [][]byte
+	if mode == "opus" {
+		packets = encodeOpusFrames(t, frames)
+	} else {
+		for _, frame := range frames {
+			packets = append(packets, pcmBytes(frame))
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for _, frame := range packets {
+		if err := conn.Write(ctx, websocket.MessageBinary, frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if speech > 0 {
+		expectEvent(t, conn, FrameBargeIn)
+	}
+}
+
+func TestTransportLateASRDoesNotEnterNextSession(t *testing.T) {
+	for _, mode := range []string{"opus", "pcm"} {
+		t.Run(mode, func(t *testing.T) {
+			asr := newHeldASR()
+			url := voiceServer(t, mode, asr, fakeLLM{}, fakeTTS{pcmTone(480, 24000)}, nil)
+			conn, _ := connectVoice(t, url)
+			sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+			expectEvent(t, conn, FrameSessionStatus)
+			sendVoice(t, conn, mode, 10, 5)
+			release := receive(t, asr.requests)
+			sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
+			expectEvent(t, conn, FrameSessionIdle)
+			probe, a := connectVoice(t, url)
+			probe.CloseNow()
+
+			sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+			expectEvent(t, conn, FrameSessionStatus)
+			release <- "only in A"
+			if err := receive(t, asr.returned); err != context.Canceled {
+				t.Fatalf("ended session still accepts ASR work: %v", err)
+			}
+			_, b := connectVoice(t, url)
+			if a.Status != StatusIdle || b.Status != StatusActive || a.SessionID == "" || b.SessionID == "" || a.SessionID == b.SessionID || len(b.Messages) != 0 {
+				t.Fatalf("history A=%d B=%d, snapshots A=%+v B=%+v", len(a.Messages), len(b.Messages), a, b)
+			}
+			sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
+			expectEvent(t, conn, FrameSessionIdle)
+			_, ended := connectVoice(t, url)
+			if ended.SessionID != b.SessionID || len(ended.Messages) != 0 {
+				t.Fatalf("expected empty B after reconnect, got %+v", ended)
+			}
+		})
+	}
+}
+
+type observedASR struct {
+	requests chan int
+}
+
+func (a observedASR) Transcribe(_ context.Context, wav []byte) (string, error) {
+	a.requests <- len(wav)
+	return "unexpected transcription", nil
+}
+
+func TestTransportSpeechDoesNotCrossEndpointBoundary(t *testing.T) {
+	for _, mode := range []string{"opus", "pcm"} {
+		t.Run(mode, func(t *testing.T) {
+			asr := observedASR{make(chan int, 4)}
+			url := voiceServer(t, mode, asr, fakeLLM{}, fakeTTS{}, analysis.NewScorer(scoringLLM{}, nil))
+			conn, _ := connectVoice(t, url)
+			for _, segment := range [][2]int{{10, 0}, {0, 10}} {
+				sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+				expectEvent(t, conn, FrameSessionStatus)
+				sendVoice(t, conn, mode, segment[0], segment[1])
+				sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
+				expectEvent(t, conn, FrameSessionIdle)
+				expectEvent(t, conn, FrameScoreResult)
+			}
+			_, b := connectVoice(t, url)
+			if len(b.Messages) != 0 {
+				t.Fatalf("silence alone produced messages: %+v", b.Messages)
+			}
+			select {
+			case size := <-asr.requests:
+				t.Fatalf("B's silence submitted %d bytes of A's speech for transcription", size)
+			default:
+			}
+		})
+	}
+}
+
+type captureLLM struct {
+	histories chan []model.Message
+	reply     string
+}
+
+func (l captureLLM) StreamChat(_ context.Context, _ string, messages []model.Message, onDelta func(string) error) error {
+	l.histories <- messages
+	return onDelta(l.reply)
+}
+
+func TestTransportKeepsSpeechInOrderWhenASRFinishesInReverse(t *testing.T) {
+	for _, mode := range []string{"opus", "pcm"} {
+		t.Run(mode, func(t *testing.T) {
+			asr := newHeldASR()
+			llm := captureLLM{make(chan []model.Message, 4), "one follow-up"}
+			scoring := captureLLM{make(chan []model.Message, 1), `{"overall":87,"dimensions":[]}`}
+			url := voiceServer(t, mode, asr, llm, fakeTTS{}, analysis.NewScorer(scoring, nil))
+			conn, _ := connectVoice(t, url)
+			sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+			expectEvent(t, conn, FrameSessionStatus)
+			sendVoice(t, conn, mode, 4, 5)
+			first := receive(t, asr.requests)
+			sendVoice(t, conn, mode, 4, 5)
+			second := receive(t, asr.requests)
+			second <- "second"
+			if err := receive(t, asr.returned); err != nil {
+				t.Fatal(err)
+			}
+			first <- "first"
+			if err := receive(t, asr.returned); err != nil {
+				t.Fatalf("speaking again cancelled the previous transcription: %v", err)
+			}
+			for _, text := range []string{"first", "second"} {
+				event := expectEvent(t, conn, FrameAsrResult)
+				if event.Data.(map[string]any)["text"] != text {
+					t.Fatalf("want transcript %q, got %+v", text, event)
+				}
+			}
+			expectEvent(t, conn, FrameLLMDelta)
+			expectEvent(t, conn, FrameLLMEnd)
+			history := []model.Message{{Role: "user", Content: "first"}, {Role: "user", Content: "second"}}
+			if got := receive(t, llm.histories); !slices.Equal(got, history) {
+				t.Fatalf("follow-up used %+v, want %+v", got, history)
+			}
+			sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
+			expectEvent(t, conn, FrameSessionIdle)
+			expectEvent(t, conn, FrameScoreResult)
+			history = append(history, model.Message{Role: "assistant", Content: "one follow-up"})
+			if got := receive(t, scoring.histories); !slices.Equal(got, history) {
+				t.Fatalf("scoring used %+v, want %+v", got, history)
+			}
+			_, snapshot := connectVoice(t, url)
+			want := []SnapshotMessage{{"user", "first"}, {"user", "second"}, {"assistant", "one follow-up"}}
+			if !slices.Equal(snapshot.Messages, want) {
+				t.Fatalf("restored %+v, want %+v", snapshot.Messages, want)
+			}
+		})
+	}
+}
+
+// delayedReply deliberately delivers a late callback despite cancellation.
+type delayedReply struct {
+	stage            string
+	started, release chan struct{}
+	callback         chan error
+	history          chan []model.Message
+}
+
+func (d *delayedReply) StreamChat(_ context.Context, _ string, messages []model.Message, delta func(string) error) error {
+	d.history <- messages
+	if messages[len(messages)-1].Content == "A" {
+		if d.stage == "generation" {
+			close(d.started)
+			<-d.release
+			d.callback <- delta("late A")
+			return nil
+		}
+		return delta("answer A")
+	}
+	return delta("answer B")
+}
+
+func (d *delayedReply) Synthesize(context.Context, string) ([]byte, error) {
+	return nil, fmt.Errorf("expected streaming synthesis")
+}
+
+func (d *delayedReply) StreamSynthesize(_ context.Context, text string, chunk func([]byte) error) error {
+	if text == "answer A" && d.stage == "synthesis" {
+		close(d.started)
+		<-d.release
+		d.callback <- chunk(pcmTone(960, 24000))
+	}
+	return nil
+}
+
+func TestTransportDelayedRepliesStayInSession(t *testing.T) {
+	for _, mode := range []string{"opus", "pcm"} {
+		for _, stage := range []string{"generation", "synthesis"} {
+			t.Run(mode+"/"+stage, func(t *testing.T) {
+				d := &delayedReply{stage, make(chan struct{}), make(chan struct{}), make(chan error, 1), make(chan []model.Message, 4)}
+				scoring := captureLLM{make(chan []model.Message, 2), `{"overall":87,"dimensions":[]}`}
+				url := voiceServer(t, mode, fakeASR{"A"}, d, d, analysis.NewScorer(scoring, nil))
+				conn, _ := connectVoice(t, url)
+				start := func() string {
+					sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+					return expectEvent(t, conn, FrameSessionStatus).Data.(map[string]any)["session_id"].(string)
+				}
+				end := func(id string, want []model.Message) {
+					t.Helper()
+					sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
+					for _, kind := range []FrameType{FrameSessionIdle, FrameScoreResult} {
+						event := expectEvent(t, conn, kind)
+						if event.Data.(map[string]any)["session_id"] != id {
+							t.Fatalf("wrong session: %+v", event)
+						}
+					}
+					if got := receive(t, scoring.histories); !slices.Equal(got, want) {
+						t.Fatalf("score received %+v, want %+v", got, want)
+					}
+				}
+				a := start()
+				sendVoice(t, conn, mode, 4, 5)
+				transcript := expectEvent(t, conn, FrameAsrResult)
+				history := []model.Message{{Role: "user", Content: "A"}}
+				if stage == "synthesis" {
+					expectEvent(t, conn, FrameLLMDelta)
+					expectEvent(t, conn, FrameLLMEnd)
+					history = append(history, model.Message{Role: "assistant", Content: "answer A"})
+				}
+				receive(t, d.started)
+				receive(t, d.history)
+				end(a, history)
+				b := start()
+				close(d.release)
+				if err := receive(t, d.callback); err == nil {
+					t.Fatal("late callback accepted")
+				}
+				if transcript.Data.(map[string]any)["session_id"] != a {
+					t.Errorf("unattributed transcript: %+v", transcript)
+				}
+				sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "B"}})
+				if got := receive(t, d.history); !slices.Equal(got, []model.Message{{Role: "user", Content: "B"}}) {
+					t.Fatalf("B model input: %+v", got)
+				}
+				expectEvent(t, conn, FrameChatAccepted)
+				delta := expectEvent(t, conn, FrameLLMDelta)
+				data := delta.Data.(map[string]any)
+				if data["session_id"] != b || data["text"] != "answer B" {
+					t.Errorf("unexpected B reply: %+v", delta)
+				}
+				expectEvent(t, conn, FrameLLMEnd)
+				end(b, []model.Message{{Role: "user", Content: "B"}, {Role: "assistant", Content: "answer B"}})
+				_, snapshot := connectVoice(t, url)
+				if a == b || snapshot.SessionID != b || !slices.Equal(snapshot.Messages, []SnapshotMessage{{"user", "B"}, {"assistant", "answer B"}}) {
+					t.Fatalf("B after reconnect: %+v", snapshot)
+				}
+			})
+		}
+	}
+}
+
+func TestTransportTextFollowsPendingSpeech(t *testing.T) {
+	asr := newHeldASR()
+	llm := captureLLM{make(chan []model.Message, 2), "follow-up"}
+	url := voiceServer(t, "pcm", asr, llm, fakeTTS{}, nil)
+	conn, _ := connectVoice(t, url)
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+	status := expectEvent(t, conn, FrameSessionStatus)
+	sendVoice(t, conn, "pcm", 4, 5)
+	first := receive(t, asr.requests)
+	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "supplement"}})
+	// A repeated start is a read-loop barrier while the ASR service is held.
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+	expectEvent(t, conn, FrameSessionStatus)
+	first <- "spoken"
+	expectEvent(t, conn, FrameAsrResult)
+	ack := expectEvent(t, conn, FrameChatAccepted).Data.(map[string]any)
+	if ack["text"] != "supplement" || ack["session_id"] != status.Data.(map[string]any)["session_id"] {
+		t.Fatalf("unexpected text acknowledgement: %+v", ack)
+	}
+	expectEvent(t, conn, FrameLLMDelta)
+	expectEvent(t, conn, FrameLLMEnd)
+	want := []model.Message{{Role: "user", Content: "spoken"}, {Role: "user", Content: "supplement"}}
+	if got := receive(t, llm.histories); !slices.Equal(got, want) {
+		t.Fatalf("mixed input order: %+v", got)
+	}
+}
+
+func TestTransportIdleInputCannotStartATurn(t *testing.T) {
+	llm := captureLLM{make(chan []model.Message, 2), "follow-up"}
+	url := voiceServer(t, "pcm", fakeASR{"idle"}, llm, fakeTTS{}, nil)
+	conn, _ := connectVoice(t, url)
+	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "idle"}})
+	expectEvent(t, conn, FrameError)
+	if err := conn.Write(t.Context(), websocket.MessageBinary, pcmBytes(testSpeechSamples())); err != nil {
+		t.Fatal(err)
+	}
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+	expectEvent(t, conn, FrameSessionStatus)
+	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "actual"}})
+	expectEvent(t, conn, FrameChatAccepted)
+	expectEvent(t, conn, FrameLLMDelta)
+	expectEvent(t, conn, FrameLLMEnd)
+	if got := receive(t, llm.histories); !slices.Equal(got, []model.Message{{Role: "user", Content: "actual"}}) {
+		t.Fatalf("idle input reached model: %+v", got)
+	}
+}
+
+type concurrentScoring struct {
+	started chan []model.Message
+	release chan struct{}
+}
+
+func (s concurrentScoring) StreamChat(ctx context.Context, _ string, messages []model.Message, delta func(string) error) error {
+	s.started <- messages
+	select {
+	case <-s.release:
+		if len(messages) > 0 && messages[0].Content == "A" {
+			return delta(`{"overall":83,"dimensions":[]}`)
+		}
+		return delta(`{"overall":92,"dimensions":[]}`)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestTransportOverlappingScoresKeepTheirSessions(t *testing.T) {
+	scoring := concurrentScoring{make(chan []model.Message, 2), make(chan struct{})}
+	llm := captureLLM{make(chan []model.Message, 2), "follow-up"}
+	url := voiceServer(t, "pcm", fakeASR{}, llm, fakeTTS{}, analysis.NewScorer(scoring, nil))
+	conn, _ := connectVoice(t, url)
+	want := map[string]float64{}
+	for _, turn := range []struct {
+		text  string
+		score float64
+	}{{"A", 83}, {"B", 92}} {
+		sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+		status := expectEvent(t, conn, FrameSessionStatus)
+		want[status.Data.(map[string]any)["session_id"].(string)] = turn.score
+		sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: turn.text}})
+		expectEvent(t, conn, FrameChatAccepted)
+		expectEvent(t, conn, FrameLLMDelta)
+		expectEvent(t, conn, FrameLLMEnd)
+		sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
+		expectEvent(t, conn, FrameSessionIdle)
+		history := receive(t, scoring.started)
+		if len(history) != 2 || history[0].Content != turn.text {
+			t.Fatalf("unexpected scoring transcript: %+v", history)
+		}
+	}
+	close(scoring.release)
+	for range 2 {
+		score := expectEvent(t, conn, FrameScoreResult).Data.(map[string]any)
+		id := score["session_id"].(string)
+		if score["overall"] != want[id] {
+			t.Fatalf("wrong score %+v, remaining %+v", score, want)
+		}
+		delete(want, id)
+	}
+}
+
+// A disconnect during an unfinished utterance must not let the next
+// connection overtake an earlier transcription still in flight.
+func TestTransportDisconnectedUtteranceKeepsEarlierSpeechInOrder(t *testing.T) {
+	asr := newHeldASR()
+	llm := captureLLM{make(chan []model.Message, 2), "follow-up"}
+	url := voiceServer(t, "pcm", asr, llm, fakeTTS{}, nil)
+	first, _ := connectVoice(t, url)
+	startTestSession(t, first)
+	sendVoice(t, first, "pcm", 4, 5)
+	release := receive(t, asr.requests)
+	sendVoice(t, first, "pcm", 4, 0)
+	first.Close(websocket.StatusNormalClosure, "")
+	next, _ := connectVoice(t, url)
+	sendEnvelope(t, next, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "next"}})
+	sendEnvelope(t, next, Envelope{Type: FrameSessionStart})
+	expectEvent(t, next, FrameSessionStatus)
+	release <- "first"
+	expectEvent(t, next, FrameChatAccepted)
+	expectEvent(t, next, FrameLLMDelta)
+	expectEvent(t, next, FrameLLMEnd)
+	want := []model.Message{{Role: "user", Content: "first"}, {Role: "user", Content: "next"}}
+	if got := receive(t, llm.histories); !slices.Equal(got, want) {
+		t.Fatalf("context after reconnect: %+v, want %+v", got, want)
+	}
 }
