@@ -48,6 +48,7 @@ type Conversation struct {
 	stopReply        context.CancelFunc
 	controller       *controller
 	nextPlaybackMode string
+	speech           *replySpeech
 }
 
 // NewConversation binds the restored model context to its persistent store.
@@ -74,6 +75,7 @@ func (c *Conversation) reset() {
 	c.pending = nil
 	c.closing = nil
 	c.stopReply = nil
+	c.speech = nil
 }
 
 func (c *Conversation) setController(ctx context.Context, ownerID string) {
@@ -217,6 +219,7 @@ func (c *Conversation) accept(v *voicePipeline, kind FrameType) *input {
 	if c.stopReply != nil {
 		c.stopReply()
 	}
+	c.discardSpeech()
 	reply, cancel := context.WithCancel(c.lifetime)
 	in := &input{
 		sessionID: id, lifetime: c.lifetime,

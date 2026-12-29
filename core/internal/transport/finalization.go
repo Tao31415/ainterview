@@ -64,6 +64,7 @@ func (s *Server) handleEnd(ctx context.Context, v *voicePipeline, env Envelope) 
 	if s.stopReply != nil {
 		s.stopReply()
 	}
+	s.discardSpeech()
 	s.mu.Unlock()
 	v.sessionID = ""
 	if v.partial != nil {

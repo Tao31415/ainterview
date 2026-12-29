@@ -39,6 +39,7 @@ type voicePipeline struct {
 	sessionID      string
 	constraint     interview.Constraint
 	pcmMode        bool
+	framed         bool
 	pcmUplink      *audio.StreamResampler
 	partial        *input
 	respCancel     context.CancelFunc
@@ -175,6 +176,7 @@ func (v *voicePipeline) acceptInput(kind FrameType) *input {
 func (v *voicePipeline) disconnect() {
 	v.transitions.Lock()
 	v.recoverLostOpening()
+	v.recoverSpeech()
 	v.transitions.Unlock()
 	if v.respCancel != nil {
 		v.respCancel()
@@ -205,7 +207,11 @@ func (v *voicePipeline) publish(in *input, kind FrameType, text string, err erro
 		v.fail(in.lifetime, in.sessionID, err)
 		return
 	}
-	if err := v.writeEnv(in.lifetime, Envelope{Type: kind, Data: TurnTextData{SessionID: in.sessionID, Text: text}}); err != nil {
+	var replyID uint32
+	if v.framed && in.reply.Err() == nil {
+		replyID = nextReplyID.Add(1)
+	}
+	if err := v.writeEnv(in.lifetime, Envelope{Type: kind, Data: TurnTextData{SessionID: in.sessionID, ReplyID: replyID, Text: text}}); err != nil {
 		return
 	}
 	if in.reply.Err() == nil {
@@ -215,15 +221,20 @@ func (v *voicePipeline) publish(in *input, kind FrameType, text string, err erro
 		if practice := v.store.ActivePracticeConfig(); practice != nil {
 			constraint = practice.Constraint()
 		}
-		go v.respond(in, conv, constraint)
+		sentence := v.store.ActivePlaybackMode() == "sentence"
+		go v.respond(in, conv, constraint, replyID, sentence)
 	}
 }
 
 // Only the interviewer is interrupted by new input. The user's turn has
 // already been committed independently of this reply.
-func (v *voicePipeline) respond(in *input, conv session.Context, constraint interview.Constraint) {
+func (v *voicePipeline) respond(in *input, conv session.Context, constraint interview.Constraint, replyID uint32, sentence bool) {
 	ctx := in.reply
-	defer in.cancelReply()
+	// A framed speech task shares the reply lifetime after generation ends.
+	// A new input, disconnect or finalization cancels it.
+	if !v.framed || in.textOnly {
+		defer in.cancelReply()
+	}
 	if ctx.Err() != nil {
 		return
 	}
@@ -234,28 +245,52 @@ func (v *voicePipeline) respond(in *input, conv session.Context, constraint inte
 	}
 
 	var response strings.Builder
+	var split sentences
+	var speech *replySpeech
+	if v.framed && !in.textOnly {
+		speech = v.beginSpeech(in, replyID, sentence)
+		if speech == nil {
+			return
+		}
+	}
 	err = v.llm.StreamChat(ctx, system, toModelMessages(messages), func(delta string) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		response.WriteString(delta)
-		return v.writeEnv(ctx, Envelope{Type: FrameLLMDelta, Data: TurnTextData{SessionID: in.sessionID, Text: delta}})
+		if err := v.writeEnv(ctx, Envelope{Type: FrameLLMDelta, Data: TurnTextData{SessionID: in.sessionID, ReplyID: replyID, Text: delta}}); err != nil {
+			return err
+		}
+		if speech != nil && sentence {
+			v.enqueue(speech, split.push(delta, false), "", false)
+		}
+		return nil
 	})
 	if err != nil {
-		v.providerFailure(ctx, in.sessionID, "llm", err)
+		v.abortSpeech(ctx, speech, response.String())
+		v.replyFailure(ctx, in.sessionID, replyID, "llm", err)
 		return
 	}
 	markBaseline("generated")
 	_, err = v.commit(ctx, in.sessionID, "assistant", response.String())
 	if err != nil {
+		v.abortSpeech(ctx, speech, response.String())
 		v.fail(ctx, in.sessionID, err)
 		return
 	}
-	if err := v.writeEnv(ctx, Envelope{Type: FrameLLMEnd, Data: SessionRef{SessionID: in.sessionID}}); err != nil {
+	if err := v.writeEnv(ctx, Envelope{Type: FrameLLMEnd, Data: ReplyRef{SessionID: in.sessionID, ReplyID: replyID}}); err != nil {
 		return
 	}
 
 	if in.textOnly {
+		return
+	}
+	if speech != nil {
+		tail := []string{response.String()}
+		if sentence {
+			tail = split.push("", true)
+		}
+		v.enqueue(speech, tail, response.String(), true)
 		return
 	}
 	if err := v.synthesize(ctx, response.String(), v.writeBinary); err != nil {
@@ -372,7 +407,7 @@ func (v *voicePipeline) budgetError(ctx context.Context, id, message string) {
 // Never forward SDK errors verbatim. Explicitly invalidate a successful
 // preflight if the selected service fails during a real turn.
 func (v *voicePipeline) providerFailure(ctx context.Context, id, kind string, err error) {
-	_ = v.writeEnv(ctx, Envelope{Type: FrameError, Data: ErrorPayload{SessionID: id, Kind: kind, Message: model.FailureMessage(err)}})
+	v.replyFailure(ctx, id, 0, kind, err)
 }
 
 func (v *voicePipeline) writeEnv(ctx context.Context, env Envelope) error {
