@@ -248,6 +248,34 @@ node scripts/verify-m1.cjs --practice
 node scripts/verify-m1.cjs
 ```
 
+### 切片 31 整段合成基线
+
+[工单 #33](https://github.com/Tao31415/ainterview/issues/33) 的[测量规则](adr/0033-whole-utterance-baseline.md)和[逐轮原始记录](measurements/whole-utterance.json)与下表对应。2026-12-29 在 macOS arm64 上使用 Chromium 161.0.8219.4、48 kHz Web Audio 模拟双工设备和回环模型。对话、识别与合成模型均为模拟服务中的 `original`，音色 `local`，输出 24 kHz PCM。判停采用 16 kHz、RMS 阈值 500、静音 600 ms。
+
+| 通道 | 成功 / 总轮数 | 预设合成失败 | 等待中位数 / P95 | 判停中位数 / P95 | 打断中位数 / P95 | 实际合成请求 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Opus | 12 / 15 | 3 | 754.354 / 1,005.021 | 618.001 / 624.984 | 13.979 / 24.646 | 15 次 |
+| PCM | 12 / 15 | 3 | 737.313 / 992.646 | 608.803 / 616.989 | 19.313 / 19.313 | 15 次 |
+
+时延单位为毫秒，每条通道的等待、判停各 12 个有效值，打断 3 个。每轮一次合成请求，包含主动取消与 HTTP 400。两条通道均未观察到误打断、漏打断、提前截断或旧音频复播。成功回复从首包到起声仍相隔约 116–127 ms。这个差值来自固定样本的前导静音及管线调度。另跑每通道 6 组共 60 轮，48 轮成功、12 轮预设失败，无额外异常。两批数据分开统计。
+
+**本机复测**　在仓库根目录执行。第一、二行只需 Node.js。重新测量按[切片 27 的说明](#切片-27-和-m1-验收记录)准备 Playwright、项目依赖和 Go。指定的输出文件必须尚不存在。省略 `--out` 时在 `data/` 自动生成新文件。复测时延会随机器负载变化。
+
+```sh
+node scripts/measure-baseline.cjs --report docs/measurements/whole-utterance.json
+node --test scripts/baseline/report.test.cjs
+node scripts/measure-baseline.cjs --runs 3 --out data/baseline-local.json
+node scripts/measure-baseline.cjs --report data/baseline-local.json
+(cd core && go test -race -shuffle=on ./... && go test -race -shuffle=on -tags=baseline ./...)
+ui/node_modules/.bin/biome check --config-path=ui scripts/
+```
+
+**真实设备、服务商及提速待测**　上表只验证模拟输入的测量顺序、取消和计数。实际对照单独记录，不与模拟样本合并。
+
+1. 在专用测试目录准备无敏感内容的固定发言，分别包含句中短停、可重复背景声、请求长回复、播放中开口。另做合成失败对照。记录机器型号、操作系统、浏览器版本、输入输出设备与采样率、音量、网络、模型版本和音色、判停设置、提交与轮数。先固定整段方案，短句方案就绪后复用同批输入。
+2. 经设备和服务使用者授权后，在独立目录启动带 `-tags=baseline` 的 Core，使用隔离配置并保留标准输出上的判停与全文结束时点。通过正常 UI 分别用 `?audio=opus`、`?audio=pcm` 开始，先完成检查再计数。用同一录音时钟的两条轨道分别采集发言与扬声器输出，用已知同步信号标定与主机时钟的偏移。通过仅记录时间、状态和次数的服务端计数核对每轮合成请求，排除预检与开场。不要记录凭据或提交真人音频。
+3. 在双轨波形上人工复核说完、起播、打断起声和旧音消失的边界，逐轮记录有效值、失败原因、三类错误及复播次数，按 ADR 0033 的统计口径分通道比较。缺少可核对的边界或成对数据时保留待测。按[提速判定](roadmap-spec.md#m2-对话提速与练习配置)验收，不从模拟样本设定真人时延目标。
+
 ## M3　回听与数据管理
 
 - 按[实际提出的问题](adr/0028-practice-by-asked-question.md)组织回答，将连续多段转录和文字补充归入同一题，临场追问单列。归属不明时由练习者确认。面试官保留文字，练习者可逐段回听自己的原声。
