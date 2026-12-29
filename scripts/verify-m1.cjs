@@ -99,7 +99,7 @@ function provider() {
     } else if (!system.includes("Reply with OK")) {
       state.replies.push(turns);
       state.prompts.push(system);
-      content = `追问 ${turns.at(-1)}`;
+      content = state.reply?.(system, turns.at(-1)) ?? `追问 ${turns.at(-1)}`;
     }
     res.writeHead(200, { "Content-Type": "text/event-stream" });
     res.end(
@@ -522,6 +522,110 @@ async function verifyPractice(p, state, history, detail, row, restart) {
   );
 }
 
+async function verifyContext(p, state, history, detail, restart) {
+  const bank = p.getByTestId("practice-config").getByLabel("题目库");
+  await bank.fill("题".repeat(4100));
+  await savePractice(p, "PUT");
+  await click(p, "开始会话");
+  await visible(p.getByTestId("context-error"), "开场提示超过");
+  await visible(p.getByTestId("check-llm"), "可用");
+  assert.equal(state.openings.length, 0);
+  assert.deepEqual(await history(), []);
+
+  await bank.fill("original question");
+  await savePractice(p, "PUT");
+  await click(p, "开始会话");
+  const opening = await expectOpening(p, state, 1);
+  assert.equal(await p.getByTestId("context-error").count(), 0);
+  const transcript = p.getByTestId("transcript");
+  const condition = "必须仅用离线节点甲七。";
+  const first = "项目背景🍎。".repeat(2400) + condition;
+  const recall = "最初的限制是什么";
+  state.reply = (system, text) => {
+    if (text === recall && system.includes(condition))
+      return "追问 离线节点甲七";
+    if (text.length > 500) return "请解释取舍";
+    return `追问 ${text}`;
+  };
+  const sendText = async (value) => {
+    await p.getByPlaceholder("输入消息…").fill(value);
+    await click(p, "发送");
+  };
+  await sendText(first);
+  await visible(transcript, "请解释取舍");
+  assert.equal(
+    await transcript.locator(".turn-user .turn-text").first().textContent(),
+    first,
+  );
+  assert.equal(state.replies[0].length, 1);
+  assert.ok(state.replies[0][0].endsWith("…"));
+  assert.equal([...(state.prompts[0] + state.replies[0][0])].length, 8192);
+  const ask = async (count) => {
+    await sendText(recall);
+    await wait(
+      async () =>
+        (await transcript
+          .getByText("追问 离线节点甲七", { exact: true })
+          .count()) === count,
+      "context-aware reply",
+    );
+    assert.ok(state.prompts.at(-1).includes(condition));
+    assert.ok(!state.replies.at(-1).includes(first));
+  };
+  await ask(1);
+  await p.reload();
+  await visible(p, "进行中 · 控制页");
+  await ask(2);
+  await restart();
+  await visible(p, "进行中 · 控制页");
+  await ask(3);
+  await p.evaluate(() => {
+    window.allowed = true;
+  });
+  for (const kind of ["llm", "mic", "playback", "asr", "tts"])
+    await check(p, kind);
+  await microphone(p);
+  await voice(p, state, "语音补充甲");
+  assert.ok(state.prompts.at(-1).includes(condition));
+  assert.equal(state.openings.length, 1);
+  await click(p, "结束会话");
+  await wait(() => state.scores.length === 1, "full A score input");
+  const saved = [
+    opening,
+    first,
+    "请解释取舍",
+    ...Array(3).fill([recall, "追问 离线节点甲七"]).flat(),
+    "语音补充甲",
+    "追问 语音补充甲",
+  ];
+  assert.deepEqual(state.scores[0].turns, saved);
+  const result = { overall: 83, dimensions: [{ name: "depth", score: 83 }] };
+  state.scores[0].release(result);
+  await visible(p.getByTestId("current-score"), "总分：83.0");
+  const sessions = await history();
+  assert.equal(sessions.length, 1);
+  assert.deepEqual(
+    (await detail(sessions[0].session_id)).messages.map((m) => m.text),
+    saved,
+  );
+
+  await click(p, "仅文字开始");
+  const next = await expectOpening(p, state, 2);
+  await answer(p, recall);
+  assert.deepEqual(state.replies.at(-1), [next, recall]);
+  assert.equal(state.prompts.at(-1), state.prompts[0]);
+  for (const [i, turns] of state.replies.entries()) {
+    const prompt = state.prompts[i] + turns.join("");
+    assert.ok([...prompt].length <= 8192 && !prompt.includes("�"));
+  }
+  await click(p, "结束会话");
+  await wait(() => state.scores.length === 2, "isolated B score input");
+  assert.deepEqual(state.scores[1].turns, [next, recall, `追问 ${recall}`]);
+  state.scores[1].release(result);
+  await visible(p.getByTestId("current-score"), "总分：83.0");
+  assert.equal((await history()).length, 2);
+}
+
 async function verify(browser, mode) {
   const { server, state } = provider();
   server.listen(0, host);
@@ -604,13 +708,24 @@ async function verify(browser, mode) {
       );
       return;
     }
+    const restart = async () => {
+      await stop(core);
+      await visible(p, "重连中");
+      core = spawn(`${scratch}/core`, [], { env, stdio: "ignore" });
+      await visible(p, "双工通道已连接");
+    };
+    if (process.argv.includes("--context")) {
+      await verifyContext(p, state, history, detail, restart);
+      assert.deepEqual(errors, []);
+      console.log(
+        "PASS",
+        mode,
+        "opening budget, Chinese text, recall, reload, restart, voice, full history, scoring, isolation",
+      );
+      return;
+    }
     if (process.argv.includes("--practice")) {
-      await verifyPractice(p, state, history, detail, row, async () => {
-        await stop(core);
-        await visible(p, "重连中");
-        core = spawn(`${scratch}/core`, [], { env, stdio: "ignore" });
-        await visible(p, "双工通道已连接");
-      });
+      await verifyPractice(p, state, history, detail, row, restart);
       assert.deepEqual(errors, []);
       console.log(
         "PASS",

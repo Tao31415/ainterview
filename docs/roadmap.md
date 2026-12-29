@@ -219,6 +219,35 @@ node scripts/verify-m1.cjs --practice
 node scripts/verify-m1.cjs
 ```
 
+### 切片 30 本地验收记录
+
+[长会话保留关键条件与完整历史 #32](https://github.com/Tao31415/ainterview/issues/32) 的计量、摘录与恢复规则见 [ADR 0032](adr/0032-bounded-interview-context.md)。验收使用隔离的 SQLite 数据库和回环模拟服务。固定样本中的模拟面试官只在本次请求附有早期限制时，才针对该限制作出追问。
+
+| 场景 | 本地观察 |
+| --- | --- |
+| 首轮限制离开近期窗口 | 首条回答先给出 1,800 个码点的背景，再明确要求使用离线节点甲七。继续交流 14 轮后，近期原文中已无首条回答，系统提示中的摘要保留一次限制。模拟面试官据此询问节点同步方案 |
+| 两种对话模型协议 | 对 OpenAI 兼容和 Anthropic 两种实际适配器分别截取回环 HTTP 请求。开场和追问的文本峰值均为 8,190 rune，低于 8,192。固定样本的角色及 JSON 包装额外占用峰值分别为 723、722 个码点，单独检查 1,024 的测试余量 |
+| 长中文和表情符号 | 修复前，超过 32 KiB 的文字在收到回执前触发 `StatusMessageTooBig`。修复后浏览器收到完整回执，超长单条发言的请求含省略号恰为 8,192 rune。后续语音补充仍能引用原回答末尾的条件 |
+| 恢复、评分和隔离 | 断线重连、重新打开数据库、重启实际 Core 进程后仍可追问。逐条对照会话快照、历史详情和评分输入，完整顺序与原文一致。B 场提出同一个问题，只包含 B 的首题和发言 |
+| 超限处理 | 首题重复引用题库第一题后超限时，文字和语音入口均未创建会话，也未调用模型。缩短配置后可以开始。旧场重试沿用快照。追问无法容纳最少输入时，回答仍入库并可评分，页面单独提示，不撤销模型就绪状态 |
+
+Go 全部 9 个包通过 20 轮随机顺序竞态回归，transport 种子为 `1798544283757638000`。长会话专项在 session、transport 和 cmd/core 各通过 100 轮随机顺序竞态测试。另通过 45 秒上下文预算模糊测试。Chromium 161.0.8219.4 分别使用 Opus 和 PCM。每条通道完成长会话专项 2 场、开场专项 5 场、配置专项 2 场和 M1 回归 8 场，共 34 场。使用合成语音，未测试物理设备、外部服务商的真实 token 容量、模型追问质量或对话提速。
+
+在仓库根目录按 M1 的说明准备 Playwright，复测以下项目。
+
+```sh
+(cd core && go test -race -shuffle=on -count=20 ./... && go vet ./... && go build ./...)
+(cd core && go test -race -shuffle=on -count=100 -run '^Test(Context|SessionKeeps)' ./internal/session ./internal/transport ./cmd/core)
+(cd core && go test -v -run '^TestContextProvider' ./cmd/core)
+(cd core && go test ./internal/session -run '^$' -fuzz '^FuzzContextRuneBudget$' -fuzztime 45s -parallel 4)
+(cd ui && node_modules/.bin/biome check . && node_modules/.bin/tsc -b && node_modules/.bin/vite build)
+ui/node_modules/.bin/biome check --config-path=ui scripts/verify-m1.cjs
+node scripts/verify-m1.cjs --context
+node scripts/verify-m1.cjs --opening
+node scripts/verify-m1.cjs --practice
+node scripts/verify-m1.cjs
+```
+
 ## M3　回听与数据管理
 
 - 按[实际提出的问题](adr/0028-practice-by-asked-question.md)组织回答，将连续多段转录和文字补充归入同一题，临场追问单列。归属不明时由练习者确认。面试官保留文字，练习者可逐段回听自己的原声。

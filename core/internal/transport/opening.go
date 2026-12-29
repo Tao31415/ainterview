@@ -4,8 +4,10 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Tao31415/ainterview/core/internal/model"
+	"github.com/Tao31415/ainterview/core/internal/session"
 	"github.com/Tao31415/ainterview/core/internal/storage"
 )
 
@@ -17,6 +19,12 @@ type openingTask struct {
 	id     string
 	owner  *voicePipeline
 	sent   bool
+}
+
+const openingTooLong = "开场提示超过 8,192 个字符，请精简角色、评分维度或题目库后重新开始。"
+
+func openingFits(p storage.PracticeConfig) bool {
+	return utf8.RuneCountInString(openingPrompt(p)) <= session.InputLimit
 }
 
 func openingPrompt(p storage.PracticeConfig) string {
@@ -132,6 +140,11 @@ func (v *voicePipeline) retryOpening(ctx context.Context, payload map[string]any
 		((stage == "text" && o.Text == "failed") || (stage == "audio" && o.Text == "ready" && o.Audio == "failed"))
 	if !allowed || v.openingTask != nil {
 		_ = v.writeEnv(ctx, Envelope{Type: FrameSessionStatus, Data: v.activeStatus()})
+		return
+	}
+	// A pre-upgrade session may have an oversized, immutable practice.
+	if stage == "text" && !openingFits(*v.store.ActivePracticeConfig()) {
+		v.budgetError(ctx, id, "本场开场提示过长，请结束本场，精简练习配置后重新开始。")
 		return
 	}
 	o.Attempt++

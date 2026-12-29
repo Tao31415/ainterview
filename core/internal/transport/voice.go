@@ -226,13 +226,14 @@ func (v *voicePipeline) respond(in *input, conv session.Context, constraint inte
 	if ctx.Err() != nil {
 		return
 	}
-	system := constraint.SystemPrompt()
-	if conv.Summary != "" {
-		system += "\n\nConversation summary:\n" + conv.Summary
+	system, messages, err := conv.Prompt(constraint.SystemPrompt())
+	if err != nil {
+		v.budgetError(ctx, in.sessionID, "回答已保存。本场提示和回答无法同时放入上下文，未生成追问。可以继续补充，或结束后精简练习配置。")
+		return
 	}
 
 	var response strings.Builder
-	err := v.llm.StreamChat(ctx, system, toModelMessages(conv.Messages), func(delta string) error {
+	err = v.llm.StreamChat(ctx, system, toModelMessages(messages), func(delta string) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -359,6 +360,11 @@ func (v *voicePipeline) streamTTS(ctx context.Context, streamer model.StreamingT
 
 func (v *voicePipeline) fail(ctx context.Context, id string, err error) {
 	_ = v.writeEnv(ctx, Envelope{Type: FrameError, Data: ErrorPayload{SessionID: id, Message: err.Error()}})
+}
+
+// A local budget error must not invalidate provider readiness.
+func (v *voicePipeline) budgetError(ctx context.Context, id, message string) {
+	_ = v.writeEnv(ctx, Envelope{Type: FrameError, Data: ErrorPayload{SessionID: id, Kind: "context_budget", Message: message}})
 }
 
 // Never forward SDK errors verbatim. Explicitly invalidate a successful

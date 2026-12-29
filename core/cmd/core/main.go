@@ -36,7 +36,6 @@ func main() {
 		}
 		cfg = config.Default()
 	}
-	sess := session.NewSession(0)
 	store, err := storage.NewStore(
 		filepath.Join(dataDir, "ainterview.db"),
 		filepath.Join(dataDir, "audio"),
@@ -48,16 +47,11 @@ func main() {
 	if _, err := store.EnsurePracticeConfig(cfg.Interview); err != nil {
 		log.Fatalf("core: import practice config: %v", err)
 	}
-	if sessionID := store.SessionID(); sessionID != "" {
-		if msgs, err := store.Messages(sessionID); err != nil {
-			log.Printf("core: load active session messages: %v", err)
-		} else {
-			for _, m := range msgs {
-				sess.AddMessage(m.Role, m.Content)
-			}
-		}
+	conversation, err := restoreConversation(store)
+	if err != nil {
+		log.Fatalf("core: load active session messages: %v", err)
 	}
-	app := &coreApp{conversation: transport.NewConversation(sess, store), configPath: configPath}
+	app := &coreApp{conversation: conversation, configPath: configPath}
 	providers, err := model.NewProviders(cfg)
 	if err != nil {
 		log.Fatalf("core: %s", providerConfigError(cfg, err))
@@ -87,6 +81,22 @@ func main() {
 	if err := srv.Shutdown(ctx); err != nil {
 		log.Printf("core shutdown error: %v", err)
 	}
+}
+
+// Replay only the active session. Never accept follow-ups with incomplete
+// context if the persisted messages cannot be read.
+func restoreConversation(store *storage.Store) (*transport.Conversation, error) {
+	sess := session.NewSession(0)
+	if id := store.SessionID(); id != "" {
+		msgs, err := store.Messages(id)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range msgs {
+			sess.AddMessage(m.Role, m.Content)
+		}
+	}
+	return transport.NewConversation(sess, store), nil
 }
 
 func (app *coreApp) routes(store *storage.Store) http.Handler {
