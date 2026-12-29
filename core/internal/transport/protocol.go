@@ -5,14 +5,16 @@ type FrameType string
 
 // Control commands sent from the UI to the Core.
 const (
-	FrameSessionStart FrameType = "session.start"
-	FrameSessionEnd   FrameType = "session.end"
-	FrameChatSend     FrameType = "chat.send"
-	FrameScoreRerun   FrameType = "score.rerun"
+	FrameProviderCheck FrameType = "provider.check"
+	FrameSessionStart  FrameType = "session.start"
+	FrameSessionEnd    FrameType = "session.end"
+	FrameChatSend      FrameType = "chat.send"
+	FrameScoreRerun    FrameType = "score.rerun"
 )
 
 // Events sent from the Core to the UI.
 const (
+	FrameProviderResult  FrameType = "provider.result"
 	FrameHello           FrameType = "hello"
 	FrameSessionStatus   FrameType = "session.status"
 	FrameSessionIdle     FrameType = "session.idle"
@@ -39,21 +41,25 @@ type SessionRef struct {
 	SessionID string `json:"session_id"`
 }
 
-// SessionStatus is the payload of a session.status event.
+// SessionStatus is the payload of a session.status or session.idle event.
+// Control tells the receiving page whether it owns the active session.
 type SessionStatus struct {
 	Status    string `json:"status"`
 	SessionID string `json:"session_id"`
+	Control   bool   `json:"control"`
 }
 
 // ErrorPayload is the payload of an error event.
 type ErrorPayload struct {
+	Kind      string `json:"kind,omitempty"`
 	SessionID string `json:"session_id,omitempty"`
 	Message   string `json:"message"`
 }
 
 // ChatSendData is the payload of a chat.send control frame.
 type ChatSendData struct {
-	Text string `json:"text"`
+	TextOnly bool   `json:"text_only,omitempty"`
+	Text     string `json:"text"`
 }
 
 // TurnTextData carries a persisted user input or a streamed assistant delta.
@@ -84,10 +90,12 @@ type SnapshotMessage struct {
 }
 
 // SessionSnapshotData is the payload of session.snapshot sent on connect so a
-// reconnecting UI can restore session state from persisted storage.
+// reconnecting UI can restore session state from persisted storage. Control is
+// true only when this connection is the single controller of an active session.
 type SessionSnapshotData struct {
 	Status    string            `json:"status"`
 	SessionID string            `json:"session_id"`
+	Control   bool              `json:"control"`
 	Messages  []SnapshotMessage `json:"messages"`
 }
 
@@ -97,3 +105,10 @@ const (
 	StatusActive = "active"
 	StatusEnded  = "ended"
 )
+
+// ProviderResult describes one explicitly requested check.
+type ProviderResult struct {
+	Kind    string `json:"kind"`
+	OK      bool   `json:"ok"`
+	Message string `json:"message,omitempty"`
+}

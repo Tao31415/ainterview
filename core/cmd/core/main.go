@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -30,7 +31,9 @@ func main() {
 
 	cfg, err := config.Load(configPath)
 	if err != nil {
-		log.Printf("core: config load failed (%v), using defaults", err)
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Print("core: could not load config, using defaults")
+		}
 		cfg = config.Default()
 	}
 	sess := session.NewSession(0)
@@ -54,21 +57,13 @@ func main() {
 	app := &coreApp{conversation: transport.NewConversation(sess, store), configPath: configPath}
 	providers, err := model.NewProviders(cfg)
 	if err != nil {
-		log.Fatalf("core: %v", err)
+		log.Fatalf("core: %s", providerConfigError(cfg, err))
 	}
 	app.rebuildWith(cfg, providers)
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", healthHandler)
-	mux.HandleFunc("/config", app.handleConfig)
-	mux.HandleFunc("/score", scoreHandler(store))
-	mux.HandleFunc("/sessions", sessionsHandler(store))
-	mux.HandleFunc("/sessions/", sessionDetailHandler(store))
-	mux.HandleFunc("/ws", app.handleWS)
-
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           app.routes(store),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -89,6 +84,18 @@ func main() {
 	if err := srv.Shutdown(ctx); err != nil {
 		log.Printf("core shutdown error: %v", err)
 	}
+}
+
+func (app *coreApp) routes(store *storage.Store) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", healthHandler)
+	mux.HandleFunc("/config", app.handleConfig)
+	mux.HandleFunc("/score", scoreHandler(store))
+	mux.HandleFunc("/sessions", sessionsHandler(store))
+	mux.HandleFunc("/sessions/", sessionDetailHandler(store))
+	mux.HandleFunc("/ws", app.handleWS)
+
+	return mux
 }
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +130,7 @@ func (a *coreApp) rebuild(cfg *config.Config) error {
 
 func (a *coreApp) rebuildWith(cfg *config.Config, providers *model.Providers) {
 	scorer := analysis.NewScorer(providers.LLM, cfg.Interview.Rubric)
-	server := transport.NewServer(providers.LLM, providers.ASR, providers.TTS, a.conversation, cfg.Interview, scorer, cfg.VAD, cfg.TTS.SampleRate)
+	server := transport.NewServer(providers, a.conversation, cfg.Interview, scorer, cfg.VAD, cfg.TTS.SampleRate)
 	a.mu.Lock()
 	a.cfg = cfg
 	a.ws = server
@@ -153,11 +160,13 @@ func (a *coreApp) updateConfig(w http.ResponseWriter, r *http.Request) {
 	a.updateMu.Lock()
 	defer a.updateMu.Unlock()
 
-	var next config.Config
-	if err := json.NewDecoder(r.Body).Decode(&next); err != nil {
-		http.Error(w, "invalid config: "+err.Error(), http.StatusBadRequest)
+	var decoded *config.Config
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(&decoded); err != nil || decoded == nil || decoder.Decode(new(any)) != io.EOF {
+		http.Error(w, "配置格式有误，请检查各字段类型", http.StatusBadRequest)
 		return
 	}
+	next := *decoded
 	current := a.currentConfig()
 	if next.LLM.APIKey == "" {
 		next.LLM.APIKey = current.LLM.APIKey
@@ -174,15 +183,27 @@ func (a *coreApp) updateConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	providers, err := model.NewProviders(&next)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, providerConfigError(&next, err), http.StatusBadRequest)
 		return
 	}
 	if err := config.Save(a.configPath, &next); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, "无法写入配置文件，请检查目录权限", http.StatusInternalServerError)
 		return
 	}
 	a.rebuildWith(&next, providers)
 	writeConfigView(w, &next)
+}
+
+// Adapter construction errors can include a rejected provider name or URL.
+// Do not repeat a configured key even if pasted into the wrong field.
+func providerConfigError(cfg *config.Config, err error) string {
+	message := err.Error()
+	for _, key := range []string{cfg.LLM.APIKey, cfg.ASR.APIKey, cfg.TTS.APIKey} {
+		if key != "" && strings.Contains(strings.ToLower(message), strings.ToLower(key)) {
+			return "模型配置有误，请检查服务商名称和地址"
+		}
+	}
+	return message
 }
 
 type providerView struct {
@@ -211,22 +232,36 @@ type configView struct {
 }
 
 func buildConfigView(cfg *config.Config) configView {
+	constraint := cfg.Interview
+	if constraint.Rubric == nil {
+		constraint.Rubric = []interview.RubricDimension{}
+	}
+	if constraint.QuestionBank == nil {
+		constraint.QuestionBank = []string{}
+	}
+	// Do not echo userinfo or query parameters from an existing YAML file.
+	displayURL := func(raw string) string {
+		if !config.ValidBaseURL(raw) {
+			return ""
+		}
+		return raw
+	}
 	return configView{
 		LLM: providerView{
 			Provider:  cfg.LLM.Provider,
-			BaseURL:   cfg.LLM.BaseURL,
+			BaseURL:   displayURL(cfg.LLM.BaseURL),
 			Model:     cfg.LLM.Model,
 			APIKeySet: cfg.LLM.APIKey != "",
 		},
 		ASR: providerView{
 			Provider:  cfg.ASR.Provider,
-			BaseURL:   cfg.ASR.BaseURL,
+			BaseURL:   displayURL(cfg.ASR.BaseURL),
 			Model:     cfg.ASR.Model,
 			APIKeySet: cfg.ASR.APIKey != "",
 		},
 		TTS: ttsView{
 			Provider:   cfg.TTS.Provider,
-			BaseURL:    cfg.TTS.BaseURL,
+			BaseURL:    displayURL(cfg.TTS.BaseURL),
 			Model:      cfg.TTS.Model,
 			APIKeySet:  cfg.TTS.APIKey != "",
 			Voice:      cfg.TTS.Voice,
@@ -234,7 +269,7 @@ func buildConfigView(cfg *config.Config) configView {
 			SampleRate: cfg.TTS.SampleRate,
 		},
 		VAD:       cfg.VAD,
-		Interview: cfg.Interview,
+		Interview: constraint,
 	}
 }
 

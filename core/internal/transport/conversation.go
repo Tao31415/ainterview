@@ -8,17 +8,34 @@ import (
 	"github.com/Tao31415/ainterview/core/internal/storage"
 )
 
+// controller is the one live connection allowed to write to the active
+// session. Its context is derived from that connection's request context, so
+// losing the connection or transferring control invalidates the old owner.
+type controller struct {
+	id     string
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// claimResult reports the session a start request resolved to and whether the
+// requesting connection became its controller.
+type claimResult struct {
+	SessionID string
+	Control   bool
+}
+
 // Conversation coordinates the single active session across connections and
 // provider reloads. Transitions and commits share one lock, so an old result
 // cannot pass a check, get suspended, then write to a different session.
 type Conversation struct {
-	mu        sync.Mutex
-	sess      *session.Session
-	store     *storage.Store
-	lifetime  context.Context
-	cancel    context.CancelFunc
-	lastInput <-chan struct{}
-	stopReply context.CancelFunc
+	mu         sync.Mutex
+	sess       *session.Session
+	store      *storage.Store
+	lifetime   context.Context
+	cancel     context.CancelFunc
+	lastInput  <-chan struct{}
+	stopReply  context.CancelFunc
+	controller *controller
 }
 
 // NewConversation binds the restored model context to its persistent store.
@@ -36,29 +53,93 @@ func (c *Conversation) reset() {
 	c.stopReply = nil
 }
 
-func (c *Conversation) start() (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if id := c.store.SessionID(); id != "" {
-		return id, nil
+func (c *Conversation) setController(ctx context.Context, ownerID, sessionID string) {
+	if c.controller != nil && c.controller.id != ownerID {
+		c.controller.cancel()
 	}
-	id, err := c.store.StartSession()
-	if err == nil {
-		c.reset()
-	}
-	return id, err
+	ownerCtx, cancel := context.WithCancel(ctx)
+	c.controller = &controller{id: ownerID, ctx: ownerCtx, cancel: cancel}
 }
 
-func (c *Conversation) end(id string) (bool, error) {
+func (c *Conversation) release(ownerID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if id == "" || id != c.store.SessionID() {
+	c.releaseLocked(ownerID)
+}
+
+func (c *Conversation) releaseLocked(ownerID string) {
+	if c.controller != nil && c.controller.id == ownerID {
+		c.controller.cancel()
+		c.controller = nil
+	}
+}
+
+func (c *Conversation) activeSessionID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.store.SessionID()
+}
+
+// isController reports whether ownerID currently holds write control.
+func (c *Conversation) isController(ownerID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.controller != nil && c.controller.id == ownerID && c.controller.ctx.Err() == nil && c.store.SessionID() != ""
+}
+
+// attach restores state for a new connection. If an active session has no live
+// controller (after a disconnect or Core restart), this connection recovers it.
+func (c *Conversation) attach(ctx context.Context, ownerID string) (status, id string, control bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	id = c.store.SessionID()
+	if id == "" {
+		endedID, err := c.store.LatestEndedSessionID()
+		if err != nil {
+			return StatusIdle, "", false
+		}
+		return StatusIdle, endedID, false
+	}
+	if c.controller == nil || c.controller.ctx.Err() != nil {
+		c.setController(ctx, ownerID, id)
+	}
+	return StatusActive, id, c.controller.id == ownerID && c.controller.ctx.Err() == nil
+}
+
+// start creates one session when idle, returns the original session for the
+// controller, or reports the active session as occupied to another connection.
+func (c *Conversation) start(ctx context.Context, ownerID string) (claimResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	id := c.store.SessionID()
+	if id == "" {
+		var err error
+		id, err = c.store.StartSession()
+		if err != nil {
+			return claimResult{}, err
+		}
+		c.reset()
+		c.setController(ctx, ownerID, id)
+		return claimResult{SessionID: id, Control: true}, nil
+	}
+	if c.controller != nil && c.controller.ctx.Err() == nil && c.controller.id != ownerID {
+		return claimResult{SessionID: id, Control: false}, nil
+	}
+	c.setController(ctx, ownerID, id)
+	return claimResult{SessionID: id, Control: true}, nil
+}
+
+func (c *Conversation) end(ownerID string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.store.SessionID() == "" || c.controller == nil || c.controller.id != ownerID || c.controller.ctx.Err() != nil {
 		return false, nil
 	}
 	if err := c.store.EndSession(); err != nil {
 		return false, err
 	}
 	c.reset()
+	c.releaseLocked(ownerID)
 	return true, nil
 }
 
@@ -93,6 +174,7 @@ type input struct {
 	published   chan struct{}
 	reply       context.Context
 	cancelReply context.CancelFunc
+	textOnly    bool
 }
 
 func (c *Conversation) accept(id string) *input {

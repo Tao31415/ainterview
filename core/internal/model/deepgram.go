@@ -50,7 +50,7 @@ type deepgramResponse struct {
 	Results struct {
 		Channels []struct {
 			Alternatives []struct {
-				Transcript string `json:"transcript"`
+				Transcript *string `json:"transcript"`
 			} `json:"alternatives"`
 		} `json:"channels"`
 	} `json:"results"`
@@ -79,8 +79,21 @@ func (c *DeepgramASR) Transcribe(ctx context.Context, wav []byte) (string, error
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return "", fmt.Errorf("deepgram: decode response: %w", err)
 	}
-	if len(result.Results.Channels) == 0 || len(result.Results.Channels[0].Alternatives) == 0 {
+	if result.Results.Channels == nil {
+		return "", fmt.Errorf("deepgram: missing channels")
+	}
+	if len(result.Results.Channels) == 0 {
 		return "", nil
 	}
-	return strings.TrimSpace(result.Results.Channels[0].Alternatives[0].Transcript), nil
+	alternatives := result.Results.Channels[0].Alternatives
+	if alternatives == nil {
+		return "", fmt.Errorf("deepgram: missing alternatives")
+	}
+	if len(alternatives) == 0 {
+		return "", nil
+	}
+	if alternatives[0].Transcript == nil {
+		return "", fmt.Errorf("deepgram: missing transcript")
+	}
+	return strings.TrimSpace(*alternatives[0].Transcript), nil
 }

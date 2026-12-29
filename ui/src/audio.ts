@@ -66,6 +66,9 @@ export function createAudioPipe(
         return;
       }
       stream = mic;
+      if (!mic.getAudioTracks().some((track) => track.readyState === "live")) {
+        throw new DOMException("No active audio input", "NotFoundError");
+      }
       captureCtx = new AudioContext({ sampleRate: WIRE_SAMPLE_RATE });
       if (captureCtx.sampleRate !== WIRE_SAMPLE_RATE) {
         throw new Error(
@@ -120,7 +123,9 @@ export function createAudioPipe(
       // The worklet has no audible output; connecting it to the destination
       // makes the browser pull its process() callback.
       workletNode.connect(captureCtx.destination);
-      void captureCtx.resume().catch(() => {});
+      await captureCtx.resume();
+      if (generation !== captureGeneration) return;
+      if (captureCtx.state !== "running") throw new Error("录音未启动");
     } catch (err) {
       if (generation !== captureGeneration) return;
       stop();
@@ -269,4 +274,57 @@ export function createAudioPipe(
   }
 
   return { start, stop, play, stopPlayback };
+}
+
+// Check the actual capture setup without sending or retaining microphone data.
+// stop() also invalidates a permission grant that arrives after cancellation.
+export async function checkMicrophone(signal: AbortSignal) {
+  const pipe = createAudioPipe(() => {});
+  signal.addEventListener("abort", pipe.stop, { once: true });
+  try {
+    await pipe.start();
+  } finally {
+    signal.removeEventListener("abort", pipe.stop);
+    pipe.stop();
+  }
+}
+
+// Wait for the test sound to finish rendering. A running context does not
+// guarantee the user can physically hear a muted or disconnected speaker.
+export async function checkPlayback(signal: AbortSignal) {
+  const context = new AudioContext();
+  const close = () => {
+    void context.close().catch(() => {});
+  };
+  signal.addEventListener("abort", close, { once: true });
+  try {
+    await context.resume();
+    if (context.state !== "running") throw new Error("播放未启动");
+    if (preferredAudioFormat() === "opus") {
+      const support = await AudioDecoder.isConfigSupported({
+        codec: "opus",
+        sampleRate: WIRE_SAMPLE_RATE,
+        numberOfChannels: 1,
+      });
+      if (!support.supported)
+        throw new DOMException("Opus", "NotSupportedError");
+    }
+    if (signal.aborted) return;
+    const tone = context.createOscillator();
+    const volume = context.createGain();
+    const now = context.currentTime;
+    volume.gain.setValueAtTime(0, now);
+    volume.gain.linearRampToValueAtTime(0.08, now + 0.02);
+    volume.gain.linearRampToValueAtTime(0, now + 0.28);
+    tone.connect(volume).connect(context.destination);
+    await new Promise<void>((resolve) => {
+      tone.onended = () => resolve();
+      signal.addEventListener("abort", () => resolve(), { once: true });
+      tone.start(now);
+      tone.stop(now + 0.3);
+    });
+  } finally {
+    signal.removeEventListener("abort", close);
+    if (!signal.aborted) close();
+  }
 }

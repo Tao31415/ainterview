@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { preferredAudioFormat } from "./audio";
 
 export type FrameType =
+  | "provider.check"
+  | "provider.result"
   | "session.start"
   | "session.end"
   | "chat.send"
@@ -26,6 +28,7 @@ export interface Envelope {
 export interface SessionStatusData {
   session_id: string;
   status: string;
+  control: boolean;
 }
 
 export interface ErrorData {
@@ -40,6 +43,7 @@ export interface SnapshotMessage {
 export interface SessionSnapshotData {
   status: string;
   session_id: string;
+  control: boolean;
   messages: SnapshotMessage[];
 }
 
@@ -122,7 +126,8 @@ export function useTransport(handlers: TransportHandlers) {
       });
     }
 
-    connect();
+    // React StrictMode disposes the first effect before this microtask.
+    queueMicrotask(connect);
 
     return () => {
       disposed = true;

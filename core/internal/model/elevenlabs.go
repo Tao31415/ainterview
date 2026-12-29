@@ -110,6 +110,9 @@ func (c *ElevenLabsTTS) StreamSynthesize(ctx context.Context, text string, onChu
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return httpError("elevenlabs", resp)
 	}
+	if err := validateAudioResponse(resp); err != nil {
+		return err
+	}
 	buf := make([]byte, 4096)
 	for {
 		n, readErr := resp.Body.Read(buf)
