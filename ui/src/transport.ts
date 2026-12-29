@@ -5,6 +5,7 @@ export type FrameType =
   | "session.start"
   | "session.end"
   | "chat.send"
+  | "chat.accepted"
   | "score.rerun"
   | "hello"
   | "session.status"
@@ -23,6 +24,7 @@ export interface Envelope {
 }
 
 export interface SessionStatusData {
+  session_id: string;
   status: string;
 }
 
@@ -58,24 +60,31 @@ function wsUrl(): string {
   return url.toString();
 }
 
-export function useTransport(onBinary?: (data: ArrayBuffer) => void) {
+interface TransportHandlers {
+  onEvent: (env: Envelope) => void;
+  onBinary: (data: ArrayBuffer) => void;
+  onDisconnect: () => void;
+}
+
+export function useTransport(handlers: TransportHandlers) {
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
-  const [events, setEvents] = useState<Envelope[]>([]);
   const socketRef = useRef<WebSocket | null>(null);
-  const onBinaryRef = useRef(onBinary);
-  onBinaryRef.current = onBinary;
+  const handlersRef = useRef(handlers);
+  handlersRef.current = handlers;
 
   useEffect(() => {
     let disposed = false;
     let retry = 0;
     let retryTimer: number | null = null;
-    let socket: WebSocket | null = null;
 
     function connect() {
       if (disposed) {
         return;
       }
-      socket = new WebSocket(wsUrl());
+      const socket = new WebSocket(wsUrl());
+      // Deliver PCM/Opus synchronously in wire order. A FileReader callback
+      // for A could otherwise finish after B's session.status or a barge-in.
+      socket.binaryType = "arraybuffer";
       socketRef.current = socket;
       setStatus(retry === 0 ? "connecting" : "reconnecting");
 
@@ -87,25 +96,25 @@ export function useTransport(onBinary?: (data: ArrayBuffer) => void) {
         setStatus("open");
       });
       socket.addEventListener("message", (event: MessageEvent) => {
-        if (event.data instanceof Blob) {
-          const reader = new FileReader();
-          reader.onload = () =>
-            onBinaryRef.current?.(reader.result as ArrayBuffer);
-          reader.readAsArrayBuffer(event.data);
+        if (disposed || socketRef.current !== socket) return;
+        if (event.data instanceof ArrayBuffer) {
+          handlersRef.current.onBinary(event.data);
           return;
         }
+        let env: Envelope;
         try {
-          const env: Envelope = JSON.parse(String(event.data));
-          setEvents((prev) => [...prev, env]);
+          env = JSON.parse(String(event.data));
         } catch {
-          // Ignore non-JSON text frames.
+          return;
         }
+        handlersRef.current.onEvent(env);
       });
       socket.addEventListener("close", () => {
         if (disposed || socketRef.current !== socket) {
           return;
         }
         socketRef.current = null;
+        handlersRef.current.onDisconnect();
         setStatus("reconnecting");
         const delay = Math.min(1000 * 2 ** retry, MAX_RETRY_DELAY_MS);
         retry += 1;
@@ -120,7 +129,7 @@ export function useTransport(onBinary?: (data: ArrayBuffer) => void) {
       if (retryTimer !== null) {
         window.clearTimeout(retryTimer);
       }
-      socket?.close();
+      socketRef.current?.close();
       socketRef.current = null;
     };
   }, []);
@@ -137,5 +146,5 @@ export function useTransport(onBinary?: (data: ArrayBuffer) => void) {
     }
   };
 
-  return { status, events, send, sendBinary };
+  return { status, send, sendBinary };
 }

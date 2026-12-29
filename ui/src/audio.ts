@@ -51,14 +51,21 @@ export function createAudioPipe(
   let decoder: AudioDecoder | null = null;
   const pending = new Int16Array(FRAME_SAMPLES);
   let pendingLen = 0;
+  let captureGeneration = 0;
   let captureTimestamp = 0;
   let decodeTimestamp = 0;
   let nextPlayTime = 0;
   const scheduledSources = new Set<AudioBufferSourceNode>();
 
   async function start() {
+    const generation = ++captureGeneration;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (generation !== captureGeneration) {
+        for (const track of mic.getTracks()) track.stop();
+        return;
+      }
+      stream = mic;
       captureCtx = new AudioContext({ sampleRate: WIRE_SAMPLE_RATE });
       if (captureCtx.sampleRate !== WIRE_SAMPLE_RATE) {
         throw new Error(
@@ -69,6 +76,7 @@ export function createAudioPipe(
         new URL("./audio-worklet.js", import.meta.url),
       );
 
+      if (generation !== captureGeneration) return;
       if (format === "opus") {
         const config: AudioEncoderConfig = {
           codec: "opus",
@@ -77,11 +85,13 @@ export function createAudioPipe(
           bitrate: OPUS_BITRATE,
         };
         const support = await AudioEncoder.isConfigSupported(config);
+        if (generation !== captureGeneration) return;
         if (!support.supported) {
           throw new Error("当前浏览器不支持 Opus 编码");
         }
         encoder = new AudioEncoder({
           output: (chunk) => {
+            if (generation !== captureGeneration) return;
             const bytes = new Uint8Array(chunk.byteLength);
             chunk.copyTo(bytes);
             sendBinary(bytes.buffer);
@@ -96,6 +106,7 @@ export function createAudioPipe(
       const source = captureCtx.createMediaStreamSource(stream);
       workletNode = new AudioWorkletNode(captureCtx, "capture-processor");
       workletNode.port.onmessage = (event: MessageEvent) => {
+        if (generation !== captureGeneration) return;
         const chunk = new Int16Array(event.data as ArrayBuffer);
         for (let i = 0; i < chunk.length; i++) {
           pending[pendingLen++] = chunk[i];
@@ -111,6 +122,7 @@ export function createAudioPipe(
       workletNode.connect(captureCtx.destination);
       void captureCtx.resume().catch(() => {});
     } catch (err) {
+      if (generation !== captureGeneration) return;
       stop();
       throw err;
     }
@@ -149,10 +161,14 @@ export function createAudioPipe(
       void playbackCtx.resume().catch(() => {});
     }
     if (format === "opus" && !decoder) {
-      decoder = new AudioDecoder({
-        output: (audioData) => scheduleAudio(audioData),
+      const current = new AudioDecoder({
+        output: (audioData) => {
+          if (decoder === current) scheduleAudio(audioData);
+          else audioData.close();
+        },
         error: (error) => console.error("audio decoder error", error),
       });
+      decoder = current;
       decoder.configure({
         codec: "opus",
         sampleRate: WIRE_SAMPLE_RATE,
@@ -226,21 +242,23 @@ export function createAudioPipe(
     scheduledSources.clear();
     nextPlayTime = 0;
     if (decoder) {
-      decoder.close();
+      if (decoder.state !== "closed") decoder.close();
       decoder = null;
     }
     decodeTimestamp = 0;
   }
 
   function stop() {
+    captureGeneration++;
     stopPlayback();
+    if (workletNode) workletNode.port.onmessage = null;
     workletNode?.disconnect();
     workletNode = null;
     for (const track of stream?.getTracks() ?? []) {
       track.stop();
     }
     stream = null;
-    encoder?.close();
+    if (encoder && encoder.state !== "closed") encoder.close();
     encoder = null;
     pendingLen = 0;
     captureTimestamp = 0;

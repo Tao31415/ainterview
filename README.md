@@ -40,15 +40,21 @@ Core 启动时读取 `config.yaml`（可用 `CORE_CONFIG` 指定路径），示�
 
 UI 的配置面板可编辑以上全部模型段与面试约束：API Key 留空保持不变；保存后写入 `config.yaml` 并热重建 Core 运行时，页面自动刷新应用新配置（Core 无需重启）。
 
+### 开始和结束会话
+
+先点击「开始会话」，收到 Core 的确认后再开启麦克风或发送文字。空闲时不接收练习输入。连续说两段时，第二次开口会打断面试官，前一段识别仍会继续。转录和文字补充按发言顺序显示，文字在收到 `chat.accepted` 后出现。
+
+结束会话会停麦、停播并取消该场未完成的处理。下一场要重新开启麦克风。当前版本不会等末句识别完成，未判停或仍在识别的末句可能缺失。等待末句及超时提示见[切片 26](docs/roadmap-spec.md#m1-会话可靠性)。
+
 语音链路：默认由浏览器以 WebCodecs 将麦克风编码为 Opus（48kHz 单声道、20ms 帧、24kbps）上行，Core 解码为 16kHz PCM 后经 VAD 判停 → ASR 整句转录（PCM 封装为 WAV）→ LLM 流式回复 → TTS 流式读取 PCM 分块、按 `tts.sample_rate` 增量重采样并编码 Opus 逐包下行播放；`chat.send` 文本输入复用同一 LLM + TTS 响应链路。
 
 缺少 WebCodecs 的浏览器（如 Safari 14.1–18）自动切换到 48kHz PCM 回退通道（`/ws?audio=pcm`），无需 WASM/CGO；界面「音频管线」显示当前编码。可用页面参数 `?audio=pcm` 或 `?audio=opus` 强制选择，便于测试。
 
-断线恢复：UI 的 WebSocket 断开后自动重连（退避至 10s）；Core 在每个新连接 `hello` 后下发 `session.snapshot`，UI 据此恢复当前或最近会话的转录、会话状态并刷新评分。Core 进程重启时会从 SQLite 自动续接最近一场未结束会话（恢复转录上下文并继续追加音频）。
+断线恢复：UI 的 WebSocket 断开后自动重连（退避至 10s）；Core 在每个新连接 `hello` 后下发 `session.snapshot`，UI 据此恢复当前或最近会话的转录和状态，并按会话编号从 `/sessions/{id}` 读取已结束场次的评分。Core 进程重启时会从 SQLite 自动续接最近一场未结束会话（恢复转录上下文并继续追加音频）。
 
 ### 评分
 
-首版在会话结束（`session.end`）后异步评分并写回 SQLite，通过 WebSocket `score.result` 推送。`GET /score` 返回最近写入的评分（无评分返回 404），异步完成顺序可能与会话结束顺序不同。UI 展示总分与各维度分。`score.rerun` 重评最近结束的一场，使用当前连接对应的评分模型与评分维度，成功后替换该场旧分数。
+Core 在会话结束（`session.end`）后异步评分并写回 SQLite，通过 WebSocket `score.result` 推送。`GET /score` 返回最近写入的评分（无评分返回 404），异步完成顺序可能与会话结束顺序不同。UI 主评分面板只显示当前查看的会话，上一场迟到的评分会更新历史列表。`score.rerun` 重评最近结束的一场，使用当前连接对应的评分模型与评分维度，成功后替换该场旧分数。
 
 历史会话：`GET /sessions` 返回已结束会话列表及最新评分摘要，`GET /sessions/{id}` 返回对应完整转录与评分；UI 可点击历史会话查看详情。
 

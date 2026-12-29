@@ -51,7 +51,7 @@ func main() {
 			}
 		}
 	}
-	app := &coreApp{sess: sess, store: store, configPath: configPath}
+	app := &coreApp{conversation: transport.NewConversation(sess, store), configPath: configPath}
 	providers, err := model.NewProviders(cfg)
 	if err != nil {
 		log.Fatalf("core: %v", err)
@@ -98,13 +98,12 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 type coreApp struct {
-	mu         sync.RWMutex
-	updateMu   sync.Mutex
-	cfg        *config.Config
-	ws         *transport.Server
-	sess       *session.Session
-	store      *storage.Store
-	configPath string
+	mu           sync.RWMutex
+	updateMu     sync.Mutex
+	cfg          *config.Config
+	ws           *transport.Server
+	conversation *transport.Conversation
+	configPath   string
 }
 
 func (a *coreApp) currentConfig() *config.Config {
@@ -124,7 +123,7 @@ func (a *coreApp) rebuild(cfg *config.Config) error {
 
 func (a *coreApp) rebuildWith(cfg *config.Config, providers *model.Providers) {
 	scorer := analysis.NewScorer(providers.LLM, cfg.Interview.Rubric)
-	server := transport.NewServer(providers.LLM, providers.ASR, providers.TTS, a.sess, a.store, cfg.Interview, scorer, cfg.VAD, cfg.TTS.SampleRate)
+	server := transport.NewServer(providers.LLM, providers.ASR, providers.TTS, a.conversation, cfg.Interview, scorer, cfg.VAD, cfg.TTS.SampleRate)
 	a.mu.Lock()
 	a.cfg = cfg
 	a.ws = server

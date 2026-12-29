@@ -11,6 +11,7 @@ import (
 	"github.com/Tao31415/ainterview/core/internal/interview"
 	"github.com/Tao31415/ainterview/core/internal/session"
 	"github.com/Tao31415/ainterview/core/internal/storage"
+	"github.com/Tao31415/ainterview/core/internal/transport"
 )
 
 func TestConfigHandlerRedactsAPIKey(t *testing.T) {
@@ -281,9 +282,8 @@ func TestConfigUpdateMergesSecretsAndPersists(t *testing.T) {
 	t.Cleanup(func() { store.Close() })
 	cfgPath := dir + "/config.yaml"
 	app := &coreApp{
-		sess:       session.NewSession(0),
-		store:      store,
-		configPath: cfgPath,
+		conversation: transport.NewConversation(session.NewSession(0), store),
+		configPath:   cfgPath,
 	}
 	app.rebuild(&config.Config{
 		LLM: config.LLMConfig{Provider: "openai", BaseURL: "https://old-llm/v1", Model: "old", APIKey: "sk-old-llm"},
@@ -356,9 +356,8 @@ func TestConfigUpdateSwitchesProviders(t *testing.T) {
 	t.Cleanup(func() { store.Close() })
 	cfgPath := dir + "/config.yaml"
 	app := &coreApp{
-		sess:       session.NewSession(0),
-		store:      store,
-		configPath: cfgPath,
+		conversation: transport.NewConversation(session.NewSession(0), store),
+		configPath:   cfgPath,
 	}
 	initial := &config.Config{
 		LLM: config.LLMConfig{Provider: "openai", BaseURL: "https://llm.example/v1", Model: "gpt-4o-mini", APIKey: "sk-llm"},
