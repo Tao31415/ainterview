@@ -156,7 +156,7 @@ CREATE TABLE IF NOT EXISTS dimension_scores (
 	name TEXT,
 	score REAL
 );`
-	if _, err := s.db.Exec(schema); err != nil {
+	if _, err := s.db.Exec(schema + reviewSchema); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	// Older databases already have sessions, so add the snapshot columns

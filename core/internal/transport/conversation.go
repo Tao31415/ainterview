@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Tao31415/ainterview/core/internal/interview"
 	"github.com/Tao31415/ainterview/core/internal/session"
 	"github.com/Tao31415/ainterview/core/internal/storage"
 )
@@ -164,20 +165,30 @@ func (c *Conversation) start(ctx context.Context, ownerID string, practice *stor
 
 // commit persists before changing the context sent to the next model call.
 // Only a user message can start a reply, and its context is frozen here.
-func (c *Conversation) commit(ctx context.Context, id, role, text string) (session.Context, error) {
+func (c *Conversation) commit(ctx context.Context, in *input, role, text string, spans []interview.Span) (session.Context, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return session.Context{}, err
 	}
+	id := in.sessionID
 	if id == "" || id != c.store.SessionID() {
 		return session.Context{}, context.Canceled
 	}
-	if err := c.store.SaveMessage(role, text); err != nil {
+	source := in.origin
+	if role == "assistant" {
+		source = "interviewer"
+	}
+	mid, err := c.store.SaveTurn(id, role, text, source, spans, in.mid)
+	if err != nil {
 		return session.Context{}, err
+	}
+	if role == "assistant" && in.source.display.input == in {
+		in.source.display = displayedReply{}
 	}
 	c.sess.AddMessage(role, text)
 	if role == "user" {
+		in.mid = mid
 		return c.sess.BuildContext(), nil
 	}
 	return session.Context{}, nil
@@ -187,6 +198,8 @@ func (c *Conversation) commit(ctx context.Context, id, role, text string) (sessi
 // ASR may run in parallel. Only publishing the user's words waits for the
 // previous input, never for the previous LLM or audio stream.
 type input struct {
+	mid         int64
+	origin      string
 	sessionID   string
 	lifetime    context.Context
 	source      *voicePipeline
@@ -225,6 +238,10 @@ func (c *Conversation) accept(v *voicePipeline, kind FrameType) *input {
 		sessionID: id, lifetime: c.lifetime,
 		source: v, kind: kind,
 		reply: reply, cancelReply: cancel,
+	}
+	in.origin = "text"
+	if kind == FrameAsrResult {
+		in.origin = "voice"
 	}
 	c.pending = append(c.pending, in)
 	c.stopReply = cancel

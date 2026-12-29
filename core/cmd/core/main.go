@@ -109,6 +109,7 @@ func (app *coreApp) routes(store *storage.Store) http.Handler {
 	mux.HandleFunc("/score", scoreHandler(store))
 	mux.HandleFunc("/sessions", sessionsHandler(store))
 	mux.HandleFunc("/sessions/", sessionDetailHandler(store))
+	mux.HandleFunc("/sessions/{id}/review", reviewHandler(store, app.conversation.ReviewChanged))
 	mux.HandleFunc("/ws", app.handleWS)
 
 	return mux
@@ -376,6 +377,7 @@ type sessionMessageResponse struct {
 }
 
 type sessionDetailResponse struct {
+	Review *storage.Review `json:"review,omitempty"`
 	storage.ScoreState
 	Finalization   *storage.Finalization    `json:"finalization,omitempty"`
 	SessionID      string                   `json:"session_id"`
@@ -430,6 +432,11 @@ func sessionDetailHandler(store *storage.Store) http.HandlerFunc {
 			http.NotFound(w, r)
 			return
 		}
+		review, err := store.Review(id)
+		if err != nil && !errors.Is(err, storage.ErrReviewActive) {
+			http.Error(w, "无法读取复盘", 500)
+			return
+		}
 		msgs, err := store.Messages(id)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -460,7 +467,7 @@ func sessionDetailHandler(store *storage.Store) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(sessionDetailResponse{
+		_ = json.NewEncoder(w).Encode(sessionDetailResponse{Review: review,
 			ScoreState:     state,
 			Finalization:   finalization,
 			SessionID:      id,

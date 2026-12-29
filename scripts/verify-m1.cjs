@@ -81,7 +81,8 @@ function provider() {
       const index = state.openings.length + 1;
       content = state.emptyOpening
         ? "  "
-        : `首题 ${index} · ${system.includes("second interviewer") ? "乙" : "甲"}`;
+        : (state.question ??
+          `首题 ${index} · ${system.includes("second interviewer") ? "乙" : "甲"}`);
       state.openings.push({ system, content });
       if (state.holdOpening) await state.holdOpening.promise;
     } else if (!system.includes("Reply with OK")) {
@@ -90,6 +91,14 @@ function provider() {
       content = state.reply?.(system, turns.at(-1)) ?? `追问 ${turns.at(-1)}`;
     }
     res.writeHead(200, { "Content-Type": "text/event-stream" });
+    if (state.holdReply?.text === content) {
+      res.write(
+        `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`,
+      );
+      await state.holdReply.promise;
+      res.end("data: [DONE]\n\n");
+      return;
+    }
     res.end(
       `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\ndata: [DONE]\n\n`,
     );
@@ -98,6 +107,7 @@ function provider() {
     state,
     server,
     cleanup() {
+      state.holdReply?.release();
       state.holdSegment?.release();
       state.holdOpening?.release();
       state.recognition?.release("");
@@ -739,6 +749,26 @@ async function verify({ p, mode, state, history, detail, restart, url }) {
     overall: n,
     dimensions: [{ name: "depth", score: n }],
   });
+  if (process.argv.includes("--review")) {
+    await require("./review.cjs")({
+      p,
+      mode,
+      state,
+      history,
+      detail,
+      restart,
+      url,
+      gate,
+      check,
+      click,
+      wait,
+      visible,
+      microphone,
+      result,
+      row,
+    });
+    return;
+  }
   if (process.argv.includes("--sentences")) {
     await verifySentences(p, state, detail, restart);
     console.log(

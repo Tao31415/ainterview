@@ -4,8 +4,10 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
+	"github.com/Tao31415/ainterview/core/internal/interview"
 	"github.com/Tao31415/ainterview/core/internal/model"
 	"github.com/Tao31415/ainterview/core/internal/session"
 	"github.com/Tao31415/ainterview/core/internal/storage"
@@ -28,13 +30,19 @@ func openingFits(p storage.PracticeConfig) bool {
 }
 
 func openingPrompt(p storage.PracticeConfig) string {
-	system := p.Constraint().SystemPrompt() + "\nOpen this interview now. Ask exactly one question in character, without an answer or evaluation. "
+	directive := "Choose an opening question appropriate to the interviewer role and scoring rubric."
 	for _, q := range p.QuestionBank {
 		if topic := strings.TrimSpace(q); topic != "" {
-			return system + "Rephrase the following first question naturally, keeping its topic: " + topic
+			directive = "Rephrase the following first question naturally, keeping its topic: " + topic
+			break
 		}
 	}
-	return system + "Choose an opening question appropriate to the interviewer role and scoring rubric."
+	suffix := "\nOpen this interview now. Ask exactly one question in character, without an answer or evaluation. " + directive
+	marked := p.Constraint().SystemPrompt() + suffix
+	if utf8.RuneCountInString(marked) > session.InputLimit {
+		return p.Constraint().PlainPrompt() + suffix
+	}
+	return marked
 }
 
 func (v *voicePipeline) beginOpening(parent context.Context, o *storage.Opening) {
@@ -51,11 +59,12 @@ func (v *voicePipeline) beginOpening(parent context.Context, o *storage.Opening)
 func (t *openingTask) generate(system string) {
 	v := t.owner
 	var text strings.Builder
+	var markers interview.Markers
 	err := v.llm.StreamChat(t.ctx, system, nil, func(delta string) error {
 		if err := t.ctx.Err(); err != nil {
 			return err
 		}
-		text.WriteString(delta)
+		text.WriteString(markers.Push(delta, false))
 		return nil
 	})
 	v.transitions.Lock()
@@ -64,6 +73,7 @@ func (t *openingTask) generate(system string) {
 		return
 	}
 	o := v.store.ActiveOpening()
+	text.WriteString(markers.Push("", true))
 	question := strings.TrimSpace(text.String())
 	switch {
 	case err != nil:
@@ -76,7 +86,13 @@ func (t *openingTask) generate(system string) {
 			queuePlayback(o)
 		}
 	}
-	if err := v.store.SaveOpening(t.id, *o); err != nil {
+	spans := markers.Spans(text.String(), true)
+	trim := utf8.RuneCountInString(text.String()) - utf8.RuneCountInString(strings.TrimLeftFunc(text.String(), unicode.IsSpace))
+	for i := range spans {
+		spans[i].Start = max(0, spans[i].Start-trim)
+		spans[i].End = min(utf8.RuneCountInString(question), spans[i].End-trim)
+	}
+	if err := v.store.SaveOpeningSpans(t.id, *o, spans); err != nil {
 		v.stopOpening()
 		v.notifyOpening()
 		return

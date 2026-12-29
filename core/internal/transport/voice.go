@@ -23,6 +23,7 @@ import (
 // synthesized by TTS and encoded to Opus for downlink playback (ADR 0008,
 // 0015, 0016, 0017).
 type voicePipeline struct {
+	display       displayedReply
 	conn          *websocket.Conn
 	writeMu       sync.Mutex
 	checks        sync.Map // one in-flight check per provider on this connection
@@ -202,7 +203,7 @@ func (v *voicePipeline) publish(in *input, kind FrameType, text string, err erro
 		v.providerFailure(in.lifetime, in.sessionID, "asr", err)
 		return
 	}
-	conv, err := v.commit(in.lifetime, in.sessionID, "user", text)
+	conv, err := v.commit(in.lifetime, in, "user", text, nil)
 	if err != nil {
 		v.fail(in.lifetime, in.sessionID, err)
 		return
@@ -240,6 +241,9 @@ func (v *voicePipeline) respond(in *input, conv session.Context, constraint inte
 	}
 	system, messages, err := conv.Prompt(constraint.SystemPrompt())
 	if err != nil {
+		system, messages, err = conv.Prompt(constraint.PlainPrompt())
+	}
+	if err != nil {
 		v.budgetError(ctx, in.sessionID, "回答已保存。本场提示和回答无法同时放入上下文，未生成追问。可以继续补充，或结束后精简练习配置。")
 		return
 	}
@@ -253,11 +257,16 @@ func (v *voicePipeline) respond(in *input, conv session.Context, constraint inte
 			return
 		}
 	}
-	err = v.llm.StreamChat(ctx, system, toModelMessages(messages), func(delta string) error {
+	var markers interview.Markers
+	emit := func(delta string) error {
+		if delta == "" {
+			return nil
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		response.WriteString(delta)
+		v.recordDelta(in, replyID, delta)
 		if err := v.writeEnv(ctx, Envelope{Type: FrameLLMDelta, Data: TurnTextData{SessionID: in.sessionID, ReplyID: replyID, Text: delta}}); err != nil {
 			return err
 		}
@@ -265,14 +274,18 @@ func (v *voicePipeline) respond(in *input, conv session.Context, constraint inte
 			v.enqueue(speech, split.push(delta, false), "", false)
 		}
 		return nil
-	})
+	}
+	err = v.llm.StreamChat(ctx, system, toModelMessages(messages), func(delta string) error { return emit(markers.Push(delta, false)) })
+	if err == nil {
+		err = emit(markers.Push("", true))
+	}
 	if err != nil {
 		v.abortSpeech(ctx, speech, response.String())
 		v.replyFailure(ctx, in.sessionID, replyID, "llm", err)
 		return
 	}
 	markBaseline("generated")
-	_, err = v.commit(ctx, in.sessionID, "assistant", response.String())
+	_, err = v.commit(ctx, in, "assistant", response.String(), markers.Spans(response.String(), false))
 	if err != nil {
 		v.abortSpeech(ctx, speech, response.String())
 		v.fail(ctx, in.sessionID, err)
