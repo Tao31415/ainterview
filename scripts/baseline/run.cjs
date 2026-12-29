@@ -6,6 +6,10 @@ async function group(p, state) {
   await check(p, "tts");
   await click(p, "仅文字开始");
   await visible(p.getByTestId("transcript"), "请介绍一个项目");
+  await visible(
+    p.getByTestId("playback-mode"),
+    state.playback === "whole" ? "整段合成" : "短句合成",
+  );
   await p.evaluate((source) => window.beginSampleGroup(source), processor);
   await click(p, "开启麦克风");
   await visible(p, "关闭麦克风");
@@ -34,6 +38,20 @@ async function group(p, state) {
               events.some((e) => e.kind === "error") &&
               frame > startFrame + rate * 1.95
             );
+          if (sample === "long") {
+            const controls = events.filter((e) => e.kind === "asr.result");
+            const id = controls.at(2)?.reply;
+            return (
+              id &&
+              events.some(
+                (e) =>
+                  e.reply === id &&
+                  (e.kind === "audio.reply.end" ||
+                    e.kind === "audio.reply.status") &&
+                  e.result === "ready",
+              )
+            );
+          }
           const first = spans[1].find(([a]) => a >= startFrame);
           return (
             first &&
@@ -41,7 +59,7 @@ async function group(p, state) {
           );
         },
         { startFrame: row.startFrame, sample: row.sample },
-        { timeout: 5500 },
+        { timeout: row.sample === "long" ? 24000 : 5500 },
       );
     } catch (err) {
       if (err.name !== "TimeoutError") throw err;
@@ -56,16 +74,20 @@ async function group(p, state) {
   return { turns, ...observed };
 }
 
-async function collect(runs) {
+async function collect(runs, playback = "whole") {
   const channels = [];
   await runBrowser({
     devices,
+    playback,
     provider,
     mark,
     async run({ p, mode, state, version, history }) {
       const config = await p.evaluate(async () =>
         (await fetch("/config")).json(),
       );
+      if (config.tts.playback_mode !== playback)
+        throw new Error("播报模式未生效");
+      state.playback = playback;
       const channel = {
         mode,
         browser: `Chromium ${version}`,
@@ -87,7 +109,7 @@ async function collect(runs) {
       for (const kind of ["mic", "playback", "asr"]) await check(p, kind);
       for (let i = 0; i < runs; i++) {
         channel.groups.push(await group(p, state));
-        console.log(mode, i + 1, "/", runs);
+        console.log(playback, mode, i + 1, "/", runs);
       }
       if ((await history()).length !== runs)
         throw new Error("会话数与样本组数不一致");
@@ -95,7 +117,8 @@ async function collect(runs) {
   });
   return {
     schema: 1,
-    synthesis: "whole",
+    synthesis: playback,
+    replyAudio: 1,
     environment: "loopback",
     samples,
     channels,

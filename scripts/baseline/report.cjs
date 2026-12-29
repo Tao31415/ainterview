@@ -17,7 +17,7 @@ function distribution(values) {
   };
 }
 
-function analyzeGroup(group, number) {
+function analyzeGroup(group, number, synthesis = "whole", framed = false) {
   const { turns, spans, events, rate } = group;
   assert.equal(rate, 48000);
   assert.deepEqual(
@@ -40,6 +40,11 @@ function analyzeGroup(group, number) {
     const end = incoming.at(-1)?.[1];
     const interrupt = sample === "interrupt";
     const failure = sample === "failure";
+    const split = synthesis === "sentence";
+    const long = sample === "long";
+    const count = split && long ? 30 : 1;
+    const calls = split && failure ? 2 : count;
+    const characters = long ? (split ? 6 : 180) : 4;
     // The fifth reply is a deliberate HTTP 400. Any sound after the
     // interrupted reply stops, through the end of the group, is unexpected.
     const outgoing = spans[1].filter(
@@ -77,11 +82,113 @@ function analyzeGroup(group, number) {
       "generation",
     );
     requireValue(
-      requests.length === 1 &&
-        requests[0].at >= generated[0] &&
-        requests[0].characters === (sample === "long" ? 180 : 4),
+      requests.length === calls &&
+        requests.every(
+          (r, j) =>
+            r.at >= (split ? asr[0] : generated[0]) &&
+            r.characters === characters &&
+            (!framed ||
+              (r.matches === true &&
+                r.ordinal === j + 1 &&
+                r.at >= (requests[j - 1]?.at ?? 0) &&
+                r.status === (failure ? 400 : 200))),
+        ),
       "synthesis",
     );
+    if (framed) {
+      const accepted = eventTimes("asr.result");
+      const id = accepted[0]?.reply;
+      const byReply = (kind) =>
+        events.filter((e) => e.reply === id && e.kind === kind);
+      const packets = byReply("packet");
+      const segments = byReply("audio.segment.end");
+      const acks = byReply("audio.playback");
+      const replies = byReply("audio.reply.end");
+      const final = byReply("audio.reply.status").at(-1) ?? replies.at(-1);
+      requireValue(
+        accepted.length === 1 &&
+          Number.isInteger(id) &&
+          id > 0 &&
+          !byReply("audio.resume").length &&
+          !byReply("audio.reply.status").some((e) => e.resumeFrom),
+        "reply",
+      );
+      if (failure) {
+        requireValue(
+          !packets.length &&
+            !segments.length &&
+            !acks.length &&
+            replies.length === 1 &&
+            final?.result === "failed" &&
+            !!final.fallback === split &&
+            requests.at(-1)?.at >= generated[0],
+          "fallback",
+        );
+      } else if (interrupt) {
+        requireValue(
+          packets.length >= 1 &&
+            packets.every((e) => e.index === 1) &&
+            !segments.length &&
+            !replies.length &&
+            acks.length === 1 &&
+            acks[0].index === 1 &&
+            acks[0].result === "unknown",
+          "interrupted_segment",
+        );
+      } else {
+        // llm.done or an earlier playback acknowledgement can occur between
+        // packets from one segment. Only segment.end advances the wire index.
+        let next = 1;
+        const firstPackets = [];
+        const ordered = events.every((e) => {
+          if (e.reply !== id) return true;
+          if (e.kind === "packet") {
+            if (e.index !== next) return false;
+            firstPackets[next - 1] ??= e;
+          } else if (e.kind === "audio.segment.end") {
+            if (e.index !== next || !firstPackets[next - 1]) return false;
+            next++;
+          }
+          return true;
+        });
+        requireValue(
+          ordered &&
+            segments.length === count &&
+            firstPackets.length === count &&
+            segments.every(
+              (e, j) =>
+                e.index === j + 1 &&
+                e.characters === characters &&
+                !e.fallback &&
+                firstPackets[j]?.index === j + 1 &&
+                firstPackets[j].at <= e.at &&
+                firstPackets[j].at >= requests[j]?.at - jitter &&
+                (j === 0 || firstPackets[j].at >= segments[j - 1].at),
+            ),
+          "segment_order",
+        );
+        requireValue(
+          acks.length === count &&
+            acks.every(
+              (e, j) =>
+                e.result === "ready" &&
+                e.index === j + 1 &&
+                e.at >= segments[j]?.at &&
+                e.at >= origin + ms(outgoing[j]?.[1]) - jitter,
+            ) &&
+            replies.length === 1 &&
+            final?.result === "ready" &&
+            final.confirmed === count &&
+            !final.fallback,
+          "confirmation",
+        );
+      }
+    }
+    if (split && long)
+      requireValue(
+        playback + jitter < generated[0] && requests[0]?.at < generated[0],
+        "late_first_sentence",
+      );
     if (sample === "long")
       requireValue(generated[0] - asr[0] >= 240, "delayed_tail");
     const early = endpoint.filter(
@@ -112,7 +219,9 @@ function analyzeGroup(group, number) {
       requireValue(!stages.length && requests[0]?.status === 200, "provider");
       // The provider prefixes every reply with 120 ms of silence.
       requireValue(
-        packet >= generated[0] && playback - packet >= 80 && first > end,
+        packet >= (split ? asr[0] : generated[0]) &&
+          playback - packet >= 80 &&
+          first > end,
         "render",
       );
       if (interrupt) {
@@ -130,7 +239,8 @@ function analyzeGroup(group, number) {
         if (active && !missed) interruption = round(ms(last - cut));
       } else {
         requireValue(
-          outgoing.length === 1 && ms(last - first) >= 300,
+          outgoing.length === count &&
+            outgoing.every(([a, b]) => ms(b - a) >= 300 && ms(b - a) < 350),
           "incomplete_audio",
         );
       }
@@ -174,7 +284,10 @@ function analyzeGroup(group, number) {
 
 function summarize(data) {
   assert.equal(data.schema, 1);
-  assert.equal(data.synthesis, "whole");
+  assert.ok(
+    data.synthesis === "whole" ||
+      (data.synthesis === "sentence" && data.replyAudio === 1),
+  );
   assert.equal(data.environment, "loopback");
   assert.deepEqual(data.samples, samples);
   assert.deepEqual(
@@ -194,7 +307,9 @@ function summarize(data) {
       "测量环境信息不完整",
     );
     assert.equal(groups.length, runs);
-    const turns = groups.flatMap((g, i) => analyzeGroup(g, i + 1));
+    const turns = groups.flatMap((g, i) =>
+      analyzeGroup(g, i + 1, data.synthesis, data.replyAudio === 1),
+    );
     const sum = (key) => turns.reduce((acc, t) => acc + t[key], 0);
     const dist = (key) =>
       distribution(turns.filter((t) => t.ok).map((t) => t[key]));
@@ -226,4 +341,26 @@ function summarize(data) {
     };
   });
 }
-module.exports = { summarize, analyzeGroup, distribution };
+// Require paired inputs, environments and sample counts before subtracting.
+function compare(data) {
+  assert.equal(data.schema, 2);
+  assert.equal(data.whole.synthesis, "whole");
+  assert.equal(data.sentence.synthesis, "sentence");
+  assert.equal(data.whole.replyAudio, 1);
+  const whole = summarize(data.whole);
+  const sentence = summarize(data.sentence);
+  const changes = whole.map((s, i) => {
+    const { groups, ...a } = data.whole.channels[i];
+    const { groups: other, ...b } = data.sentence.channels[i];
+    assert.deepEqual(a, b, "成对测量的环境不一致");
+    assert.equal(groups.length, other.length, "成对测量的组数不一致");
+    return {
+      mode: s.mode,
+      requests: sentence[i].turns.map(
+        (t, j) => t.requests - s.turns[j].requests,
+      ),
+    };
+  });
+  return { whole, sentence, changes };
+}
+module.exports = { summarize, analyzeGroup, distribution, compare };
