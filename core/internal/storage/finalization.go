@@ -33,6 +33,7 @@ type Checkpoint struct {
 }
 
 type FinalInput struct {
+	Source  string `json:"source,omitempty"`
 	Ready   bool   `json:"ready"`
 	Text    string `json:"text,omitempty"`
 	Missing string `json:"missing,omitempty"`
@@ -173,7 +174,7 @@ func (s *Store) CompleteFinalization(info *Finalization, tail []FinalInput, cond
 		if in.Missing != "" {
 			continue
 		}
-		if _, err := tx.Exec("INSERT INTO messages (session_id,role,content,created_at) VALUES (?,'user',?,?)", s.sessionID, in.Text, now); err != nil {
+		if _, err := insertTurn(tx, s.sessionID, "user", in.Text, in.Source, nil, now); err != nil {
 			return nil, ScoreState{}, err
 		}
 	}
@@ -182,6 +183,13 @@ func (s *Store) CompleteFinalization(info *Finalization, tail []FinalInput, cond
 	}
 	msgs, err := readMessages(tx, s.sessionID)
 	if err != nil {
+		return nil, ScoreState{}, err
+	}
+	review, err := newReview(tx, s.sessionID)
+	if err != nil {
+		return nil, ScoreState{}, err
+	}
+	if err := saveReview(tx, s.sessionID, review); err != nil {
 		return nil, ScoreState{}, err
 	}
 	job := ScoreState{Status: ScoreSkipped}

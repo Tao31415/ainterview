@@ -49,7 +49,7 @@ func TestContextBudgetPreservesAcceptedAnswer(t *testing.T) {
 	for _, size := range []int{8191, 8192, 8193} {
 		store := newTestStore(t)
 		c := interview.Constraint{Persona: "x", Rubric: []interview.RubricDimension{{Name: "depth"}}}
-		c.Persona += strings.Repeat("甲", size-utf8.RuneCountInString(c.SystemPrompt()))
+		c.Persona += strings.Repeat("甲", size-utf8.RuneCountInString(c.PlainPrompt()))
 		if _, err := store.EnsurePracticeConfig(c); err != nil {
 			t.Fatal(err)
 		}
@@ -141,4 +141,18 @@ func TestContextOldOpeningRetryUsesSavedPrompt(t *testing.T) {
 	openingState(t, conn, "pending", "skipped")
 	receive(t, llm).result <- "New opening"
 	openingState(t, conn, "ready", "skipped")
+}
+
+func TestContextMarkersFallBackAtOriginalLimit(t *testing.T) {
+	p := storage.PracticeConfig{Persona: "x"}
+	// Add only enough persona text to leave the original opening at its exact limit.
+	n := 8192 - utf8.RuneCountInString(openingPrompt(p)) + utf8.RuneCountInString(interview.MarkerInstruction)
+	p.Persona += strings.Repeat("甲", n)
+	if !openingFits(p) || strings.Contains(openingPrompt(p), "<q>") || utf8.RuneCountInString(openingPrompt(p)) != 8192 {
+		t.Fatal("marker instruction displaced opening")
+	}
+	p.Persona += "字"
+	if openingFits(p) {
+		t.Fatal("accepted oversized unmarked prompt")
+	}
 }

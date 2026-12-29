@@ -299,6 +299,8 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 				v.beginOpening(ctx, status.Opening)
 			}
 		}
+	case "reply.displayed":
+		v.displayed(ctx, env)
 	case FrameAudioPlayback, FrameAudioResume:
 		s.transitions.Lock()
 		v.audioControl(ctx, env)

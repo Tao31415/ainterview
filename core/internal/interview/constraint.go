@@ -23,7 +23,10 @@ type Constraint struct {
 
 // SystemPrompt builds the system prompt that constrains the LLM to interview
 // behavior, weaving in the persona, rubric, and question bank.
-func (c Constraint) SystemPrompt() string {
+func (c Constraint) SystemPrompt() string { return c.PlainPrompt() + MarkerInstruction }
+
+// PlainPrompt preserves configurations that predate the marker instruction.
+func (c Constraint) PlainPrompt() string {
 	var b strings.Builder
 	if c.Persona != "" {
 		b.WriteString(c.Persona)

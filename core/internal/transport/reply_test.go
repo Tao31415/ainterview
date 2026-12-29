@@ -447,3 +447,52 @@ func TestReplyInterruptionDropsLateChunksAndQueuedText(t *testing.T) {
 		})
 	}
 }
+
+func TestReplyQuestionMarkersNeverReachAudioOrHistory(t *testing.T) {
+	for _, wire := range []string{"opus", "pcm"} {
+		t.Run(wire, func(t *testing.T) {
+			tail := make(chan struct{})
+			llm := func(ctx context.Context, delta func(string) error) error {
+				for _, part := range []string{"<", "q"} {
+					if err := delta(part); err != nil {
+						return err
+					}
+				}
+				if err := delta(">首问？</q"); err != nil {
+					return err
+				}
+				select {
+				case <-tail:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				for _, part := range []string{"><fo", "llowup>追问？</follow", "up>"} {
+					if err := delta(part); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			calls := make(chan string, 4)
+			tts := func(ctx context.Context, text string, chunk func([]byte) error) error {
+				calls <- text
+				return chunk(pcmTone(2400, 24000))
+			}
+			store := newTestStore(t)
+			w := startReply(t, speechServer(t, store, wire, "sentence", llm, tts))
+			w.until(t, FrameSegmentEnd)
+			if w.done != 0 || receive(t, calls) != "首问？" {
+				t.Fatal("marker reached speech or delayed first segment")
+			}
+			close(tail)
+			w.until(t, FrameReplyEnd)
+			if receive(t, calls) != "追问？" {
+				t.Fatal("marker reached follow-up")
+			}
+			msgs, err := store.Messages(w.SessionID)
+			if err != nil || len(msgs) != 2 || msgs[1].Content != "首问？追问？" {
+				t.Fatal("unexpected transcript", err)
+			}
+		})
+	}
+}

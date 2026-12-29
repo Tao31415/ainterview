@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/Tao31415/ainterview/core/internal/interview"
 	"strings"
 	"time"
 )
@@ -81,6 +82,9 @@ func (s *Store) restoreOpening(id string) error {
 // SaveOpening commits the first complete question and its ready state in the
 // same transaction. Audio retries only update state, never the transcript.
 func (s *Store) SaveOpening(id string, o Opening) error {
+	return s.SaveOpeningSpans(id, o, nil)
+}
+func (s *Store) SaveOpeningSpans(id string, o Opening, spans []interview.Span) error {
 	prev := s.opening
 	if id == "" || s.sessionID != id || prev == nil {
 		return errors.New("no active opening")
@@ -93,7 +97,7 @@ func (s *Store) SaveOpening(id string, o Opening) error {
 	} else if o.Question != prev.Question || ((prev.Text == "ready" || prev.Text == "skipped" || o.Text == "ready") && o.Text != prev.Text) {
 		return errors.New("invalid opening transition")
 	}
-	if err := s.persistOpening(id, o, publish); err != nil {
+	if err := s.persistOpening(id, o, publish, spans); err != nil {
 		// A worker that failed to commit no longer exists. Keep only the last
 		// committed question, and expose a retry even while SQLite is busy.
 		if o.Text == "skipped" || o.Audio == "skipped" && prev.Text == "ready" || o.RetryClosed {
@@ -108,7 +112,7 @@ func (s *Store) SaveOpening(id string, o Opening) error {
 	return nil
 }
 
-func (s *Store) persistOpening(id string, o Opening, publish bool) error {
+func (s *Store) persistOpening(id string, o Opening, publish bool, spans []interview.Span) error {
 	raw, err := json.Marshal(o)
 	if err != nil {
 		return err
@@ -119,7 +123,7 @@ func (s *Store) persistOpening(id string, o Opening, publish bool) error {
 	}
 	defer tx.Rollback()
 	if publish {
-		if _, err := tx.Exec("INSERT INTO messages (session_id,role,content,created_at) VALUES (?,'assistant',?,?)", id, o.Question, time.Now().UnixMilli()); err != nil {
+		if _, err := insertTurn(tx, id, "assistant", o.Question, "opening", spans, time.Now().UnixMilli()); err != nil {
 			return err
 		}
 	}
