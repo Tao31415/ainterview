@@ -1,14 +1,13 @@
 # ainterview 开发路线图
 
-**2026-12-29，M1 已通过本地验收，切片 24–27 待合并。** 首版已完成 22 个切片，[切片 23](https://github.com/Tao31415/ainterview/issues/25) 已通过 [PR #49](https://github.com/Tao31415/ainterview/pull/49) 合入 `main`。首版问题及复现步骤见[首版核对记录](roadmap-baseline.md)。
+**2026-12-29，M1 切片 23–27 已合入 `main`，连练通过本地验收。** 首版 22 个切片的问题及复现步骤见[首版核对记录](roadmap-baseline.md)。切片 24 的[子票核对清单](https://github.com/Tao31415/ainterview/issues/26#issuecomment-8177719119)另行跟踪设备、模型和配置的异常场景。
 
-后续分支按下表顺序依赖。查看单个切片时，请从上一行的提交开始比较。
-
-| 切片与工单 | GitHub 分支或草稿 | 已验收的变更 |
+| 切片与工单 | 合并记录 | 验收范围 |
 | --- | --- | --- |
-| [24 首次配置](https://github.com/Tao31415/ainterview/issues/26) 和 [25 单页控制](https://github.com/Tao31415/ainterview/issues/27) | [草稿 PR #50](https://github.com/Tao31415/ainterview/pull/50) | `d2ba3c8` → `edeeb73` |
-| [26 收尾与末句](https://github.com/Tao31415/ainterview/issues/28) | [`feat/slice-26-session-finalization`](https://github.com/Tao31415/ainterview/tree/feat/slice-26-session-finalization) | [`edeeb73` → `a46434e`](https://github.com/Tao31415/ainterview/compare/edeeb733bc0c46cfce337f91dbc9f1fa2c8b48e4...a46434eb9103e669f97abd5a77578901fc8a95e6) |
-| [27 按场评分与 M1 验收](https://github.com/Tao31415/ainterview/issues/29) | [`feat/slice-27-session-scoring`](https://github.com/Tao31415/ainterview/tree/feat/slice-27-session-scoring) | [`a46434e` → `c4d3310`](https://github.com/Tao31415/ainterview/compare/a46434eb9103e669f97abd5a77578901fc8a95e6...c4d3310be634060cdf8afbcfe5e461176c4e3770) |
+| [23 隔离两场练习](https://github.com/Tao31415/ainterview/issues/25) | [PR #49](https://github.com/Tao31415/ainterview/pull/49) | 连续发言顺序、迟到结果的归属 |
+| [24 首次配置](https://github.com/Tao31415/ainterview/issues/26) 和 [25 单页控制](https://github.com/Tao31415/ainterview/issues/27) | [PR #50](https://github.com/Tao31415/ainterview/pull/50) | 空配置、逐项检查、只读页与中断恢复 |
+| [26 收尾与末句](https://github.com/Tao31415/ainterview/issues/28) | [PR #56](https://github.com/Tao31415/ainterview/pull/56) | [等待上限、按序保存与失败重试](https://github.com/Tao31415/ainterview/issues/28#issuecomment-8177704997) |
+| [27 按场评分与 M1 验收](https://github.com/Tao31415/ainterview/issues/29) | [PR #57](https://github.com/Tao31415/ainterview/pull/57) | [评分校验、按场重试与双通道连练](https://github.com/Tao31415/ainterview/issues/29#issuecomment-8177707313) |
 
 ## 产品目标
 
