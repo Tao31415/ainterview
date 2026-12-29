@@ -823,6 +823,10 @@ func TestTransportScoreRerun(t *testing.T) {
 		t.Fatalf("expected active session ID")
 	}
 
+	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "valid answer", TextOnly: true}})
+	expectEvent(t, conn, FrameChatAccepted)
+	for readEnvelope(t, conn).Type != FrameLLMEnd {
+	}
 	sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
 	if env := readEnvelope(t, conn); env.Type != FrameSessionIdle {
 		t.Fatalf("expected session.idle, got %s", env.Type)
@@ -907,6 +911,10 @@ func TestTransportScoringFailureEmitsError(t *testing.T) {
 
 	sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
 	_ = readEnvelope(t, conn) // session.status
+	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "valid answer", TextOnly: true}})
+	expectEvent(t, conn, FrameChatAccepted)
+	for readEnvelope(t, conn).Type != FrameLLMEnd {
+	}
 	sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
 	if env := readEnvelope(t, conn); env.Type != FrameSessionIdle {
 		t.Fatalf("expected session.idle, got %s", env.Type)
@@ -1139,7 +1147,15 @@ func receive[T any](t *testing.T, ch <-chan T) T {
 
 func voiceServer(t *testing.T, mode string, asr model.ASR, llm model.LLM, tts model.TTS, scorer *analysis.Scorer) string {
 	t.Helper()
+	return voiceServerWithTimeout(t, mode, asr, llm, tts, scorer, 0)
+}
+
+func voiceServerWithTimeout(t *testing.T, mode string, asr model.ASR, llm model.LLM, tts model.TTS, scorer *analysis.Scorer, timeout time.Duration) string {
+	t.Helper()
 	server := NewServer(&model.Providers{LLM: llm, ASR: asr, TTS: tts}, NewConversation(session.NewSession(0), newTestStore(t)), interview.Constraint{}, scorer, testVADConfig(), 24000)
+	if timeout > 0 {
+		server.FinalizationTimeout = timeout
+	}
 	srv := httptest.NewServer(http.HandlerFunc(server.Handle))
 	t.Cleanup(srv.Close)
 	return "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws?audio=" + mode
@@ -1210,14 +1226,58 @@ func TestTransportLateASRDoesNotEnterNextSession(t *testing.T) {
 	for _, mode := range []string{"opus", "pcm"} {
 		t.Run(mode, func(t *testing.T) {
 			asr := newHeldASR()
-			url := voiceServer(t, mode, asr, fakeLLM{}, fakeTTS{pcmTone(480, 24000)}, nil)
+			scoring := captureLLM{make(chan []model.Message, 2), `{"overall":91,"dimensions":[]}`}
+			url := voiceServerWithTimeout(t, mode, asr, fakeLLM{}, fakeTTS{pcmTone(480, 24000)}, analysis.NewScorer(scoring, nil), 350*time.Millisecond)
 			conn, _ := connectVoice(t, url)
-			sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
-			expectEvent(t, conn, FrameSessionStatus)
+			startTestSession(t, conn)
 			sendVoice(t, conn, mode, 10, 5)
 			release := receive(t, asr.requests)
+			sendVoice(t, conn, mode, 10, 5)
+			second := receive(t, asr.requests)
+			sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "supplement"}})
 			sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
-			expectEvent(t, conn, FrameSessionIdle)
+			waiting := expectEvent(t, conn, FrameSessionStatus)
+			id := sessionIDOf(t, waiting)
+			progress := waiting.Data.(map[string]any)["finalization"].(map[string]any)
+			deadline := progress["deadline_at"]
+			if deadline == nil || progress["pending"] != float64(2) {
+				t.Fatalf("progress: %+v", progress)
+			}
+			second <- "second"
+			if err := receive(t, asr.returned); err != nil {
+				t.Fatal(err)
+			}
+			updated := expectEvent(t, conn, FrameSessionStatus).Data.(map[string]any)["finalization"].(map[string]any)
+			if updated["pending"] != float64(1) {
+				t.Fatalf("waiting for one utterance: %+v", updated)
+			}
+			conn.CloseNow()
+			conn, _ = connectVoice(t, url)
+			for _, kind := range []FrameType{FrameSessionEnd, FrameSessionStart} {
+				sendEnvelope(t, conn, Envelope{Type: kind})
+				ev := expectEvent(t, conn, FrameSessionStatus)
+				info := ev.Data.(map[string]any)["finalization"].(map[string]any)
+				if sessionIDOf(t, ev) != id || info["deadline_at"] != deadline || info["pending"] != float64(1) {
+					t.Fatalf("deadline or progress changed: %+v", ev)
+				}
+			}
+			sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "blocked"}})
+			expectReadOnlyError(t, conn)
+			sendVoice(t, conn, mode, 0, 1)
+			expectReadOnlyError(t, conn)
+			if len(scoring.histories) != 0 {
+				t.Fatal("premature score")
+			}
+			idle := expectEvent(t, conn, FrameSessionIdle)
+			info := idle.Data.(map[string]any)["finalization"].(map[string]any)
+			missing := info["missing"].([]any)
+			if len(missing) != 1 || missing[0].(map[string]any)["position"] != float64(1) || missing[0].(map[string]any)["reason"] != "timeout" {
+				t.Fatalf("wrong missing range: %+v", idle)
+			}
+			expectEvent(t, conn, FrameScoreResult)
+			if got := receive(t, scoring.histories); !slices.Equal(got, []model.Message{{Role: "user", Content: "second"}, {Role: "user", Content: "supplement"}}) {
+				t.Fatalf("score input after timeout: %+v", got)
+			}
 			probe, a := connectVoice(t, url)
 			probe.CloseNow()
 
@@ -1228,7 +1288,7 @@ func TestTransportLateASRDoesNotEnterNextSession(t *testing.T) {
 				t.Fatalf("ended session still accepts ASR work: %v", err)
 			}
 			_, b := connectVoice(t, url)
-			if a.Status != StatusIdle || b.Status != StatusActive || a.SessionID == "" || b.SessionID == "" || a.SessionID == b.SessionID || len(b.Messages) != 0 {
+			if !slices.Equal(a.Messages, []SnapshotMessage{{"user", "second"}, {"user", "supplement"}}) || a.Status != StatusIdle || b.Status != StatusActive || a.SessionID == "" || b.SessionID == "" || a.SessionID == b.SessionID || len(b.Messages) != 0 {
 				t.Fatalf("history A=%d B=%d, snapshots A=%+v B=%+v", len(a.Messages), len(b.Messages), a, b)
 			}
 			sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
@@ -1253,24 +1313,51 @@ func (a observedASR) Transcribe(_ context.Context, wav []byte) (string, error) {
 func TestTransportSpeechDoesNotCrossEndpointBoundary(t *testing.T) {
 	for _, mode := range []string{"opus", "pcm"} {
 		t.Run(mode, func(t *testing.T) {
-			asr := observedASR{make(chan int, 4)}
-			url := voiceServer(t, mode, asr, fakeLLM{}, fakeTTS{}, analysis.NewScorer(scoringLLM{}, nil))
+			asr := newHeldASR()
+			scoring := captureLLM{make(chan []model.Message, 2), `{"overall":87,"dimensions":[]}`}
+			url := voiceServer(t, mode, asr, fakeLLM{}, fakeTTS{}, analysis.NewScorer(scoring, nil))
 			conn, _ := connectVoice(t, url)
-			for _, segment := range [][2]int{{10, 0}, {0, 10}} {
-				sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
-				expectEvent(t, conn, FrameSessionStatus)
-				sendVoice(t, conn, mode, segment[0], segment[1])
-				sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
-				expectEvent(t, conn, FrameSessionIdle)
-				expectEvent(t, conn, FrameScoreResult)
+			startTestSession(t, conn)
+			sendVoice(t, conn, mode, 10, 0)
+			sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
+			status := expectEvent(t, conn, FrameSessionStatus)
+			if status.Data.(map[string]any)["status"] != "finalizing" || controlOf(t, status) {
+				t.Fatalf("expected finalizing without input control: %+v", status)
+			}
+			release := receive(t, asr.requests)
+			sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+			if ev := expectEvent(t, conn, FrameSessionStatus); ev.Data.(map[string]any)["status"] != "finalizing" || sessionIDOf(t, ev) != sessionIDOf(t, status) {
+				t.Fatalf("start during finalization: %+v", ev)
+			}
+			if len(scoring.histories) != 0 {
+				t.Fatal("scored before last utterance")
+			}
+			release <- "last words"
+			if idle := expectEvent(t, conn, FrameSessionIdle); sessionIDOf(t, idle) != sessionIDOf(t, status) {
+				t.Fatal("ended wrong session")
+			}
+			expectEvent(t, conn, FrameScoreResult)
+			if got := receive(t, scoring.histories); !slices.Equal(got, []model.Message{{Role: "user", Content: "last words"}}) {
+				t.Fatalf("final score input = %+v", got)
+			}
+			probe, a := connectVoice(t, url)
+			probe.CloseNow()
+			if !slices.Equal(a.Messages, []SnapshotMessage{{"user", "last words"}}) {
+				t.Fatalf("A's transcript = %+v", a)
+			}
+			startTestSession(t, conn)
+			sendVoice(t, conn, mode, 0, 10)
+			sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
+			if idle := expectEvent(t, conn, FrameSessionIdle); idle.Data.(map[string]any)["scoring"] != false {
+				t.Fatalf("scored silent B: %+v", idle)
 			}
 			_, b := connectVoice(t, url)
 			if len(b.Messages) != 0 {
 				t.Fatalf("silence alone produced messages: %+v", b.Messages)
 			}
 			select {
-			case size := <-asr.requests:
-				t.Fatalf("B's silence submitted %d bytes of A's speech for transcription", size)
+			case <-asr.requests:
+				t.Fatal("B submitted A's speech again")
 			default:
 			}
 		})

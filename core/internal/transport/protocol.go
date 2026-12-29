@@ -1,5 +1,7 @@
 package transport
 
+import "github.com/Tao31415/ainterview/core/internal/storage"
+
 // FrameType identifies the kind of a text frame carried over the duplex channel.
 type FrameType string
 
@@ -44,9 +46,10 @@ type SessionRef struct {
 // SessionStatus is the payload of a session.status or session.idle event.
 // Control tells the receiving page whether it owns the active session.
 type SessionStatus struct {
-	Status    string `json:"status"`
-	SessionID string `json:"session_id"`
-	Control   bool   `json:"control"`
+	Finalization *storage.Finalization `json:"finalization,omitempty"`
+	Status       string                `json:"status"`
+	SessionID    string                `json:"session_id"`
+	Control      bool                  `json:"control"`
 }
 
 // ErrorPayload is the payload of an error event.
@@ -93,17 +96,25 @@ type SnapshotMessage struct {
 // reconnecting UI can restore session state from persisted storage. Control is
 // true only when this connection is the single controller of an active session.
 type SessionSnapshotData struct {
-	Status    string            `json:"status"`
-	SessionID string            `json:"session_id"`
-	Control   bool              `json:"control"`
-	Messages  []SnapshotMessage `json:"messages"`
+	Finalization *storage.Finalization `json:"finalization,omitempty"`
+	Status       string                `json:"status"`
+	SessionID    string                `json:"session_id"`
+	Control      bool                  `json:"control"`
+	Messages     []SnapshotMessage     `json:"messages"`
+}
+
+// SessionIdleData replaces any partial local turns with the committed transcript.
+type SessionIdleData struct {
+	SessionSnapshotData
+	Scoring bool `json:"scoring"`
 }
 
 // Session status values.
 const (
-	StatusIdle   = "idle"
-	StatusActive = "active"
-	StatusEnded  = "ended"
+	StatusFinalizing = "finalizing"
+	StatusIdle       = "idle"
+	StatusActive     = "active"
+	StatusEnded      = "ended"
 )
 
 // ProviderResult describes one explicitly requested check.

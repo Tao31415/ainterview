@@ -37,12 +37,18 @@ func (s *Segmenter) Append(chunk []byte) (onset bool, utterance []byte) {
 	if s.inSpeech {
 		s.silenceCount += len(chunk) / 2
 		if s.silenceCount >= s.silenceThreshold {
-			u := append([]byte(nil), s.buf...)
-			s.buf = s.buf[:0]
-			s.inSpeech = false
-			s.silenceCount = 0
-			return false, u
+			return false, s.Flush()
 		}
 	}
 	return false, nil
+}
+
+// Flush hands the current utterance to ASR without waiting for trailing silence.
+func (s *Segmenter) Flush() []byte {
+	pcm := s.buf
+	s.buf = nil
+	s.inSpeech = false
+	s.silenceCount = 0
+	s.vad.inSpeech = false
+	return pcm
 }
