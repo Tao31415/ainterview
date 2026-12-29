@@ -2,8 +2,11 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -131,19 +134,42 @@ func fillDefaults(cfg *Config) {
 // Normalize fills defaults and validates the configuration sections that can
 // be updated at runtime.
 func Normalize(cfg *Config) error {
+	if cfg.TTS.SampleRate < 0 || cfg.VAD.SampleRate < 0 || cfg.VAD.SilenceMS < 0 || cfg.VAD.Threshold < 0 {
+		return fmt.Errorf("采样率、静音时长和判停阈值不能为负数")
+	}
+	for _, item := range []struct{ name, address string }{
+		{"llm", cfg.LLM.BaseURL}, {"asr", cfg.ASR.BaseURL}, {"tts", cfg.TTS.BaseURL},
+	} {
+		if item.address != "" && !ValidBaseURL(item.address) {
+			return fmt.Errorf("%s.base_url 请填写完整的 HTTP 或 HTTPS 地址，不含账号、查询参数或片段，端口范围为 1–65535", item.name)
+		}
+	}
+
 	fillDefaults(cfg)
 	switch cfg.VAD.SampleRate {
 	case 8000, 12000, 16000, 24000, 48000:
 	default:
-		return fmt.Errorf("unsupported vad.sample_rate: %d", cfg.VAD.SampleRate)
+		return fmt.Errorf("vad.sample_rate 仅支持 8000、12000、16000、24000 或 48000 Hz")
 	}
 	if cfg.TTS.Format != "pcm" {
-		return fmt.Errorf("unsupported tts.format: %q (pcm required)", cfg.TTS.Format)
-	}
-	if cfg.TTS.SampleRate <= 0 {
-		return fmt.Errorf("tts.sample_rate must be positive")
+		return fmt.Errorf("tts.format 仅支持 pcm")
 	}
 	return nil
+}
+
+// ValidBaseURL excludes URL credentials and query strings from both the
+// editable configuration view and new provider endpoints.
+func ValidBaseURL(address string) bool {
+	u, err := url.Parse(address)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
+		u.User != nil || strings.ContainsAny(address, "?# \t\r\n") || strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		return err == nil && n != 0
+	}
+	return true
 }
 
 // Save writes the configuration to path as YAML.
