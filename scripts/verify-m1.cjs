@@ -56,10 +56,12 @@ function provider() {
       const input = JSON.parse(body).input;
       if (input !== "你好") {
         state.speech.push(input);
-        if (state.rejectSpeech) return res.writeHead(400).end();
+        if (state.rejectSpeech || state.rejectSegment === input)
+          return res.writeHead(400).end();
+        if (state.holdSegment?.text === input) await state.holdSegment.promise;
       }
       const audio = Buffer.alloc(
-        24000 * 2 * (input.startsWith("首题") ? 1.4 : 3),
+        24000 * 2 * (state.duration ?? (input.startsWith("首题") ? 1.4 : 3)),
       );
       for (let i = 0; i < audio.length / 2; i++)
         audio.writeInt16LE(Math.round(1400 * Math.sin(i * 0.13)), i * 2);
@@ -96,6 +98,7 @@ function provider() {
     state,
     server,
     cleanup() {
+      state.holdSegment?.release();
       state.holdOpening?.release();
       state.recognition?.release("");
       for (const entry of state.scores) entry.release({});
@@ -106,6 +109,28 @@ function provider() {
 function simulatedDevices() {
   if (location.protocol !== "http:") return;
   window.allowed = false;
+  window.audioEvents = [];
+  const Socket = window.WebSocket;
+  window.WebSocket = class extends Socket {
+    constructor(...args) {
+      super(...args);
+      if (!new URL(this.url).searchParams.has("reply_audio")) return;
+      window.duplex = this;
+      this.addEventListener("message", ({ data }) => {
+        if (typeof data === "string") {
+          const env = JSON.parse(data);
+          if (env.type.startsWith("audio.")) window.audioEvents.push(env);
+        } else window.lastPacket = data;
+      });
+    }
+    send(data) {
+      if (typeof data === "string" && data.startsWith("{")) {
+        const env = JSON.parse(data);
+        if (env.type?.startsWith("audio.")) window.audioEvents.push(env);
+      }
+      super.send(data);
+    }
+  };
   window.tracks = [];
   window.liveSources = new Set();
   window.stops = 0;
@@ -166,6 +191,145 @@ async function voice(p, state, value) {
   await visible(p.getByTestId("transcript"), `追问 ${value}`);
   await p.waitForFunction(() => window.liveSources.size > 0);
 }
+async function verifySentences(p, state, detail, restart) {
+  const notice = p.getByTestId("reply-playback");
+  const transcript = p.getByTestId("transcript");
+  const resume = "从未播放段继续";
+  const ready = async () => {
+    await p.evaluate(() => {
+      window.allowed = true;
+    });
+    for (const kind of ["llm", "mic", "playback", "asr", "tts"])
+      await check(p, kind);
+  };
+  async function submit(value) {
+    await p.evaluate(() => {
+      window.audioEvents = [];
+    });
+    await p.getByPlaceholder("输入消息…").fill(value);
+    await click(p, "发送");
+    await visible(transcript, value);
+  }
+  async function played(want) {
+    await p.waitForFunction(() =>
+      window.audioEvents.some(
+        ({ type, data }) =>
+          (type === "audio.reply.status" || type === "audio.reply.end") &&
+          data.result === "ready",
+      ),
+    );
+    assert.deepEqual(
+      await p.evaluate(() =>
+        window.audioEvents
+          .filter(
+            (e) => e.type === "audio.playback" && e.data.result === "ready",
+          )
+          .map((e) => e.data.segment_index),
+      ),
+      want,
+    );
+    assert.equal(await p.evaluate(() => window.liveSources.size), 0);
+  }
+  state.duration = 0.32;
+  await ready();
+  await click(p, "开始会话");
+  await visible(p.getByTestId("opening"), "首题播报完成");
+  await visible(p.getByTestId("playback-mode"), "短句合成");
+  const id = await p
+    .getByTestId("active-practice")
+    .getAttribute("data-session");
+  assert.deepEqual(state.speech, ["首题 1 · 甲"]);
+  const segments = ["请比较 3.14 和 3.1。", "为什么？", "请举例"];
+  const full = segments.join("");
+  state.reply = () => full;
+  state.holdSegment = { ...gate(), text: segments[1] };
+  await submit("顺序");
+  await wait(() => state.speech.length >= 3, "second segment");
+  await p.waitForFunction(() =>
+    window.audioEvents.some(
+      (e) => e.type === "audio.playback" && e.data.result === "ready",
+    ),
+  );
+  assert.deepEqual(state.speech.slice(1), segments.slice(0, 2));
+  state.holdSegment.release();
+  await played([1, 2, 3]);
+  assert.deepEqual(state.speech.slice(1), segments);
+  state.rejectSegment = segments[0];
+  await submit("回退");
+  await visible(notice, "整段播报");
+  await played([1]);
+  assert.deepEqual(state.speech.slice(-2), [segments[0], full]);
+  state.rejectSegment = segments[1];
+  await submit("继续");
+  await button(p, resume).waitFor();
+  const before = state.speech.length;
+  assert.deepEqual(state.speech.slice(-2), segments.slice(0, 2));
+  await p.reload();
+  await button(p, resume).waitFor();
+  assert.equal(state.speech.length, before);
+  assert.equal(await p.evaluate(() => window.tracks.length), 0);
+  state.rejectSegment = undefined;
+  await click(p, resume);
+  await played([2, 3]);
+  assert.deepEqual(state.speech.slice(before), segments.slice(1));
+  assert.equal(await p.evaluate(() => window.tracks.length), 0);
+  assert.equal(
+    (await detail(id)).messages.filter((m) => m.text === full).length,
+    3,
+  );
+  await ready();
+  await microphone(p);
+  await p.evaluate(() => {
+    window.failPlayback = true;
+  });
+  await submit("播放异常");
+  await visible(notice, "无法确认播放边界");
+  assert.equal(await button(p, resume).count(), 0);
+  await p.evaluate(() => {
+    window.failPlayback = false;
+  });
+  state.duration = 1;
+  await submit("排队");
+  await p.waitForFunction(
+    () =>
+      window.liveSources.size > 1 &&
+      window.audioEvents.some((e) => e.type === "audio.reply.end"),
+  );
+  state.rejectSegment = segments[0];
+  state.reply = () => segments[0];
+  await submit("打断");
+  await visible(notice, "语音合成失败");
+  assert.ok(
+    await p.evaluate(() => window.stops > 0 && !window.liveSources.size),
+  );
+  await p.evaluate(async () => {
+    window.duplex.dispatchEvent(
+      new MessageEvent("message", { data: window.lastPacket }),
+    );
+    await new Promise((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve)),
+    );
+  });
+  assert.equal(await p.evaluate(() => window.liveSources.size), 0);
+  state.duration = 0.32;
+  state.reply = () => full;
+  state.rejectSegment = segments[1];
+  await submit("重启");
+  await button(p, resume).waitFor();
+  const calls = state.speech.length;
+  await restart();
+  await visible(notice, "Core 已重启");
+  assert.equal(await button(p, resume).count(), 0);
+  assert.equal(state.speech.length, calls);
+  await visible(p.getByTestId("playback-mode"), "短句合成");
+  await click(p, "结束会话");
+  await visible(p, "空闲");
+  assert.equal(
+    (await detail(id)).messages.filter((m) => m.text === "打断").length,
+    1,
+  );
+}
+
 async function verifyOpening(p, state, history, detail) {
   const transcript = p.getByTestId("transcript");
   const status = p.getByTestId("opening");
@@ -575,6 +739,15 @@ async function verify({ p, mode, state, history, detail, restart, url }) {
     overall: n,
     dimensions: [{ name: "depth", score: n }],
   });
+  if (process.argv.includes("--sentences")) {
+    await verifySentences(p, state, detail, restart);
+    console.log(
+      "PASS",
+      mode,
+      "sentence order, fallback, manual resume across reload, unknown playback, queue cancellation, stale packet, Core restart",
+    );
+    return;
+  }
   if (process.argv.includes("--opening")) {
     await verifyOpening(p, state, history, detail);
 
@@ -829,7 +1002,12 @@ async function verify({ p, mode, state, history, detail, restart, url }) {
     "restart during scoring, retry during next session, unsent draft, interviewer-only session",
   );
 }
-runBrowser({ provider, devices: simulatedDevices, run: verify }).catch((e) => {
+runBrowser({
+  provider,
+  devices: simulatedDevices,
+  run: verify,
+  playback: process.argv.includes("--sentences") ? "sentence" : "whole",
+}).catch((e) => {
   console.error(e);
   process.exitCode = 1;
 });

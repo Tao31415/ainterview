@@ -8,6 +8,11 @@ export type FrameType =
   | "session.end"
   | "opening.audio.end"
   | "opening.playback"
+  | "audio.segment.end"
+  | "audio.reply.end"
+  | "audio.reply.status"
+  | "audio.playback"
+  | "audio.resume"
   | "chat.send"
   | "chat.accepted"
   | "score.retry"
@@ -56,7 +61,30 @@ export interface Opening {
   playback_id?: string;
 }
 
+export interface ReplyState {
+  session_id: string;
+  reply_id: number;
+  segment_index: number;
+  confirmed: number;
+  attempt: number;
+  resume_from?: number;
+  fallback?: boolean;
+  partial?: string;
+  result:
+    | "sending"
+    | "sent"
+    | "ready"
+    | "waiting"
+    | "resumable"
+    | "failed"
+    | "unknown"
+    | "incomplete"
+    | "disconnected"
+    | "restart";
+}
+
 export interface SessionStatusData {
+  playback_mode?: "whole" | "sentence";
   opening?: Opening;
   finalization?: Finalization;
   practice_config?: PracticeConfig;
@@ -85,6 +113,7 @@ export interface SnapshotMessage {
 }
 
 export interface SessionSnapshotData extends SessionStatusData {
+  reply?: ReplyState;
   messages: SnapshotMessage[];
 }
 
@@ -99,6 +128,7 @@ const MAX_RETRY_DELAY_MS = 10000;
 function wsUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss" : "ws";
   const url = new URL(`${protocol}://${window.location.host}/ws`);
+  url.searchParams.set("reply_audio", "1");
   if (preferredAudioFormat() === "pcm") {
     url.searchParams.set("audio", "pcm");
   }
