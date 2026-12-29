@@ -40,13 +40,14 @@ type ASRConfig struct {
 
 // TTSConfig configures the TTS (text-to-speech) provider adapter.
 type TTSConfig struct {
-	Provider   string `yaml:"provider" json:"provider"`
-	BaseURL    string `yaml:"base_url" json:"base_url"`
-	Model      string `yaml:"model" json:"model"`
-	APIKey     string `yaml:"api_key" json:"api_key"`
-	Voice      string `yaml:"voice" json:"voice"`
-	Format     string `yaml:"format" json:"format"`
-	SampleRate int    `yaml:"sample_rate" json:"sample_rate"`
+	PlaybackMode string `yaml:"playback_mode" json:"playback_mode"`
+	Provider     string `yaml:"provider" json:"provider"`
+	BaseURL      string `yaml:"base_url" json:"base_url"`
+	Model        string `yaml:"model" json:"model"`
+	APIKey       string `yaml:"api_key" json:"api_key"`
+	Voice        string `yaml:"voice" json:"voice"`
+	Format       string `yaml:"format" json:"format"`
+	SampleRate   int    `yaml:"sample_rate" json:"sample_rate"`
 }
 
 // VADConfig configures the locally-embedded voice activity detector.
@@ -77,7 +78,7 @@ func Load(path string) (*Config, error) {
 	}
 	applyEnvOverrides(&cfg)
 	fillDefaults(&cfg)
-	return &cfg, nil
+	return &cfg, validatePlaybackMode(cfg.TTS.PlaybackMode)
 }
 
 // applyEnvOverrides lets environment variables override sensitive config values.
@@ -114,6 +115,9 @@ func applyEnvOverrides(cfg *Config) {
 // fillDefaults sets non-sensitive defaults for fields left unset, so the
 // pipeline runs with sane values even from a minimal config file.
 func fillDefaults(cfg *Config) {
+	if cfg.TTS.PlaybackMode == "" {
+		cfg.TTS.PlaybackMode = "whole"
+	}
 	if cfg.TTS.Format == "" {
 		cfg.TTS.Format = "pcm"
 	}
@@ -153,6 +157,13 @@ func Normalize(cfg *Config) error {
 	}
 	if cfg.TTS.Format != "pcm" {
 		return fmt.Errorf("tts.format 仅支持 pcm")
+	}
+	return validatePlaybackMode(cfg.TTS.PlaybackMode)
+}
+
+func validatePlaybackMode(mode string) error {
+	if mode != "whole" && mode != "sentence" {
+		return fmt.Errorf("tts.playback_mode 仅支持 whole 或 sentence")
 	}
 	return nil
 }

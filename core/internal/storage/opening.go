@@ -21,11 +21,11 @@ type Opening struct {
 }
 
 func (s *Store) StartSessionWithOpening(p PracticeConfig, voice bool) (string, error) {
-	o := &Opening{Text: "pending", Audio: "skipped", Attempt: 1}
+	mode := "text"
 	if voice {
-		o.Audio = "idle"
+		mode = "voice"
 	}
-	return s.startSession(p, o)
+	return s.StartPractice(p, mode, "whole")
 }
 
 // ActiveOpening returns a copy. As with ActivePracticeConfig, the caller

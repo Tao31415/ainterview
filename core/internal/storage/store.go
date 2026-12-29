@@ -52,16 +52,17 @@ type Store struct {
 	failedWrites sync.Map // session ID -> failed ScoreState not yet writable
 	// Serialize shutdown with background finalization so a late ASR result
 	// cannot replace a new process's checkpoint after this store closes.
-	finalizeMu  sync.Mutex
-	closed      bool
-	db          *sql.DB
-	audioDir    string
-	sessionID   string
-	practice    *PracticeConfig
-	opening     *Opening
-	audioFile   *os.File
-	interrupted *Checkpoint
-	gaps        []MissingInput
+	finalizeMu   sync.Mutex
+	closed       bool
+	db           *sql.DB
+	audioDir     string
+	sessionID    string
+	playbackMode string
+	practice     *PracticeConfig
+	opening      *Opening
+	audioFile    *os.File
+	interrupted  *Checkpoint
+	gaps         []MissingInput
 }
 
 // NewStore opens (or creates) the SQLite database and audio directory.
@@ -160,7 +161,7 @@ CREATE TABLE IF NOT EXISTS dimension_scores (
 	}
 	// Older databases already have sessions, so add the snapshot columns
 	// individually instead of relying on CREATE TABLE IF NOT EXISTS.
-	for _, column := range []string{"practice_config_id TEXT", "practice_config TEXT", "opening TEXT"} {
+	for _, column := range []string{"practice_config_id TEXT", "practice_config TEXT", "opening TEXT", "playback_mode TEXT NOT NULL DEFAULT 'whole'"} {
 		name := column[:strings.IndexByte(column, ' ')]
 		var present int
 		if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name=?`, name).Scan(&present); err != nil {
@@ -184,8 +185,8 @@ CREATE TABLE IF NOT EXISTS dimension_scores (
 func (s *Store) resumeOpenSession() error {
 	var id string
 	err := s.db.QueryRow(
-		`SELECT id FROM sessions WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1`,
-	).Scan(&id)
+		`SELECT id, playback_mode FROM sessions WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1`,
+	).Scan(&id, &s.playbackMode)
 	if err == sql.ErrNoRows {
 		return nil
 	}
@@ -235,10 +236,22 @@ func (s *Store) StartSession() (string, error) {
 // boundary. Later edits therefore cannot change an active or historical
 // session's prompt or scoring rubric.
 func (s *Store) StartSessionWithPracticeConfig(p PracticeConfig) (string, error) {
-	return s.startSession(p, nil)
+	return s.StartPractice(p, "", "whole")
 }
 
-func (s *Store) startSession(p PracticeConfig, opening *Opening) (string, error) {
+// StartPractice snapshots the playback policy in the same insert as the
+// practice and opening. Sessions predating this policy always use whole.
+func (s *Store) StartPractice(p PracticeConfig, mode, playback string) (string, error) {
+	if playback != "sentence" && playback != "whole" {
+		return "", fmt.Errorf("invalid playback mode")
+	}
+	var opening *Opening
+	if mode != "" {
+		opening = &Opening{Text: "pending", Audio: "skipped", Attempt: 1}
+		if mode == "voice" {
+			opening.Audio = "idle"
+		}
+	}
 	var state any
 	if opening != nil {
 		b, err := json.Marshal(opening)
@@ -266,14 +279,15 @@ func (s *Store) startSession(p PracticeConfig, opening *Opening) (string, error)
 		return "", fmt.Errorf("open audio file: %w", err)
 	}
 	if _, err := s.db.Exec(
-		`INSERT INTO sessions (id, started_at, practice_config_id, practice_config, opening) VALUES (?, ?, ?, ?, ?)`,
-		id, time.Now().UnixMilli(), practiceID, snapshot, state,
+		`INSERT INTO sessions (id, started_at, practice_config_id, practice_config, opening, playback_mode) VALUES (?, ?, ?, ?, ?, ?)`,
+		id, time.Now().UnixMilli(), practiceID, snapshot, state, playback,
 	); err != nil {
 		_ = f.Close()
 		_ = os.Remove(path)
 		return "", fmt.Errorf("start session: %w", err)
 	}
 	s.sessionID, s.audioFile, s.practice, s.opening = id, f, practice, opening
+	s.playbackMode = playback
 	return id, nil
 }
 
@@ -297,11 +311,21 @@ func (s *Store) clearSession() {
 		s.audioFile.Close()
 		s.audioFile = nil
 	}
+	s.playbackMode = ""
 	s.practice = nil
 	s.opening = nil
 	s.interrupted = nil
 	s.gaps = nil
 	s.sessionID = ""
+}
+
+func (s *Store) ActivePlaybackMode() string { return s.playbackMode }
+
+// PlaybackMode reads the policy even after the session has ended.
+func (s *Store) PlaybackMode(id string) (string, error) {
+	var mode string
+	err := s.db.QueryRow("SELECT playback_mode FROM sessions WHERE id=?", id).Scan(&mode)
+	return mode, err
 }
 
 // SessionID returns the ID of the active session, or "" if none.

@@ -31,7 +31,7 @@ func (f *finalization) progress() *storage.Finalization {
 
 func (s *Server) closingStatus() SessionStatus {
 	id := s.store.SessionID()
-	return SessionStatus{Opening: s.store.ActiveOpening(), Status: StatusFinalizing, SessionID: id, Finalization: s.closing.progress(), PracticeConfig: s.store.ActivePracticeConfig()}
+	return SessionStatus{PlaybackMode: s.store.ActivePlaybackMode(), Opening: s.store.ActiveOpening(), Status: StatusFinalizing, SessionID: id, Finalization: s.closing.progress(), PracticeConfig: s.store.ActivePracticeConfig()}
 }
 
 func (s *Server) handleEnd(ctx context.Context, v *voicePipeline, env Envelope) {
@@ -118,6 +118,7 @@ func (f *finalization) advance() {
 	id := f.store.SessionID()
 	practice := f.store.ActivePracticeConfig()
 	opening := f.store.ActiveOpening()
+	playback := f.store.ActivePlaybackMode()
 	scorer := f.scorer
 	if scorer != nil && practice != nil {
 		scorer = scorer.WithRubric(practice.Rubric)
@@ -142,7 +143,7 @@ func (f *finalization) advance() {
 	f.mu.Unlock()
 
 	idle := SessionIdleData{
-		SessionSnapshotData: SessionSnapshotData{Opening: opening, Status: StatusIdle, SessionID: id, Finalization: info, Messages: snapshotMessages(msgs), PracticeConfig: practice},
+		SessionSnapshotData: SessionSnapshotData{PlaybackMode: playback, Opening: opening, Status: StatusIdle, SessionID: id, Finalization: info, Messages: snapshotMessages(msgs), PracticeConfig: practice},
 		Scoring:             state.Status == storage.ScoreRunning,
 		ScoreState:          state,
 	}

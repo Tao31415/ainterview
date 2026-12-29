@@ -50,6 +50,7 @@ type SessionRef struct {
 // SessionStatus is the payload of a session.status or session.idle event.
 // Control tells the receiving page whether it owns the active session.
 type SessionStatus struct {
+	PlaybackMode   string                  `json:"playback_mode,omitempty"`
 	Opening        *storage.Opening        `json:"opening,omitempty"`
 	Finalization   *storage.Finalization   `json:"finalization,omitempty"`
 	PracticeConfig *storage.PracticeConfig `json:"practice_config,omitempty"`
@@ -102,6 +103,7 @@ type SnapshotMessage struct {
 // reconnecting UI can restore session state from persisted storage. Control is
 // true only when this connection is the single controller of an active session.
 type SessionSnapshotData struct {
+	PlaybackMode   string                  `json:"playback_mode,omitempty"`
 	Opening        *storage.Opening        `json:"opening,omitempty"`
 	Finalization   *storage.Finalization   `json:"finalization,omitempty"`
 	PracticeConfig *storage.PracticeConfig `json:"practice_config,omitempty"`

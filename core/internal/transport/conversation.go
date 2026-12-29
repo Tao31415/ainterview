@@ -38,22 +38,33 @@ type Conversation struct {
 	cancel   context.CancelFunc
 	// transitions orders the input queue, state changes and their notifications.
 	// Provider calls run outside it. mu guards commits racing with cancellation.
-	resumeOnce  sync.Once
-	transitions sync.Mutex
-	pending     []*input
-	closing     *finalization
-	clientsMu   sync.Mutex
-	clients     map[string]*voicePipeline
-	openingTask *openingTask
-	stopReply   context.CancelFunc
-	controller  *controller
+	resumeOnce       sync.Once
+	transitions      sync.Mutex
+	pending          []*input
+	closing          *finalization
+	clientsMu        sync.Mutex
+	clients          map[string]*voicePipeline
+	openingTask      *openingTask
+	stopReply        context.CancelFunc
+	controller       *controller
+	nextPlaybackMode string
 }
 
 // NewConversation binds the restored model context to its persistent store.
 func NewConversation(sess *session.Session, store *storage.Store) *Conversation {
-	c := &Conversation{sess: sess, store: store, clients: make(map[string]*voicePipeline)}
+	c := &Conversation{nextPlaybackMode: "whole", sess: sess, store: store, clients: make(map[string]*voicePipeline)}
 	c.lifetime, c.cancel = context.WithCancel(context.Background())
 	return c
+}
+
+// SetPlaybackMode also reaches connections opened before a config reload.
+func (c *Conversation) SetPlaybackMode(mode string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.nextPlaybackMode = "whole"
+	if mode == "sentence" {
+		c.nextPlaybackMode = mode
+	}
 }
 
 func (c *Conversation) reset() {
@@ -131,14 +142,10 @@ func (c *Conversation) start(ctx context.Context, ownerID string, practice *stor
 	defer c.mu.Unlock()
 	id := c.store.SessionID()
 	if id == "" {
-		var err error
-		if mode != "" && practice != nil {
-			id, err = c.store.StartSessionWithOpening(*practice, mode == "voice")
-		} else if practice != nil {
-			id, err = c.store.StartSessionWithPracticeConfig(*practice)
-		} else {
-			id, err = c.store.StartSession()
+		if practice == nil {
+			practice = &storage.PracticeConfig{}
 		}
+		id, err := c.store.StartPractice(*practice, mode, c.nextPlaybackMode)
 		if err != nil {
 			return claimResult{}, err
 		}

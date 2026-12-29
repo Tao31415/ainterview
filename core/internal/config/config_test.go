@@ -189,3 +189,25 @@ func TestNormalizeValidatesAudio(t *testing.T) {
 		t.Fatalf("unexpected normalized defaults: %+v", ok)
 	}
 }
+
+func TestPlaybackMode(t *testing.T) {
+	cfg := &Config{}
+	if err := Normalize(cfg); err != nil || cfg.TTS.PlaybackMode != "whole" {
+		t.Fatalf("default: %v, %q", err, cfg.TTS.PlaybackMode)
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	for _, mode := range []string{"whole", "sentence", "other"} {
+		cfg.TTS.PlaybackMode = mode
+		if err := Save(path, cfg); err != nil {
+			t.Fatal(err)
+		}
+		got, err := Load(path)
+		if mode == "other" {
+			if err == nil || Normalize(cfg) == nil {
+				t.Fatal("accepted invalid mode")
+			}
+		} else if err != nil || Normalize(cfg) != nil || got.TTS.PlaybackMode != mode {
+			t.Fatalf("round trip %q: %v", mode, err)
+		}
+	}
+}

@@ -107,7 +107,7 @@ func (c *Conversation) stopOpening() {
 }
 
 func (v *voicePipeline) activeStatus() SessionStatus {
-	return SessionStatus{Opening: v.store.ActiveOpening(), Status: StatusActive, SessionID: v.store.SessionID(), Control: true, PracticeConfig: v.store.ActivePracticeConfig()}
+	return SessionStatus{PlaybackMode: v.store.ActivePlaybackMode(), Opening: v.store.ActiveOpening(), Status: StatusActive, SessionID: v.store.SessionID(), Control: true, PracticeConfig: v.store.ActivePracticeConfig()}
 }
 
 func (v *voicePipeline) notifyOpening() {

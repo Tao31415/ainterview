@@ -25,6 +25,7 @@ tts:
   base_url: https://api.openai.com/v1
   model: tts-1
   voice: alloy
+  playback_mode: whole # whole or sentence, fixed when a session starts
   format: pcm
   # PCM sample rate returned by the TTS provider; resampled to 48kHz for Opus.
   sample_rate: 24000

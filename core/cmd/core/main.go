@@ -149,6 +149,7 @@ func (a *coreApp) rebuildWith(cfg *config.Config, providers *model.Providers) {
 	server := transport.NewServer(providers, a.conversation, cfg.Interview, scorer, cfg.VAD, cfg.TTS.SampleRate)
 	a.mu.Lock()
 	a.cfg = cfg
+	a.conversation.SetPlaybackMode(cfg.TTS.PlaybackMode)
 	a.ws = server
 	a.mu.Unlock()
 }
@@ -239,13 +240,14 @@ type providerView struct {
 }
 
 type ttsView struct {
-	Provider   string `json:"provider"`
-	BaseURL    string `json:"base_url"`
-	Model      string `json:"model"`
-	APIKeySet  bool   `json:"api_key_set"`
-	Voice      string `json:"voice"`
-	Format     string `json:"format"`
-	SampleRate int    `json:"sample_rate"`
+	PlaybackMode string `json:"playback_mode"`
+	Provider     string `json:"provider"`
+	BaseURL      string `json:"base_url"`
+	Model        string `json:"model"`
+	APIKeySet    bool   `json:"api_key_set"`
+	Voice        string `json:"voice"`
+	Format       string `json:"format"`
+	SampleRate   int    `json:"sample_rate"`
 }
 
 type configView struct {
@@ -285,13 +287,14 @@ func buildConfigView(cfg *config.Config) configView {
 			APIKeySet: cfg.ASR.APIKey != "",
 		},
 		TTS: ttsView{
-			Provider:   cfg.TTS.Provider,
-			BaseURL:    displayURL(cfg.TTS.BaseURL),
-			Model:      cfg.TTS.Model,
-			APIKeySet:  cfg.TTS.APIKey != "",
-			Voice:      cfg.TTS.Voice,
-			Format:     cfg.TTS.Format,
-			SampleRate: cfg.TTS.SampleRate,
+			PlaybackMode: cfg.TTS.PlaybackMode,
+			Provider:     cfg.TTS.Provider,
+			BaseURL:      displayURL(cfg.TTS.BaseURL),
+			Model:        cfg.TTS.Model,
+			APIKeySet:    cfg.TTS.APIKey != "",
+			Voice:        cfg.TTS.Voice,
+			Format:       cfg.TTS.Format,
+			SampleRate:   cfg.TTS.SampleRate,
 		},
 		VAD:       cfg.VAD,
 		Interview: constraint,

@@ -182,11 +182,12 @@ func (s *Server) snapshot(ctx context.Context, ownerID string) SessionSnapshotDa
 	if status == StatusIdle && sessionID != "" {
 		practice, _, _ = s.store.SessionPracticeConfig(sessionID)
 	}
-	snapshot := SessionSnapshotData{Opening: s.store.ActiveOpening(), Status: status, SessionID: sessionID, Control: control, Messages: messages, PracticeConfig: practice}
+	snapshot := SessionSnapshotData{PlaybackMode: s.store.ActivePlaybackMode(), Opening: s.store.ActiveOpening(), Status: status, SessionID: sessionID, Control: control, Messages: messages, PracticeConfig: practice}
 	if s.closing != nil {
 		snapshot.Finalization = s.closing.progress()
 	} else if status == StatusIdle && sessionID != "" {
 		snapshot.Finalization, _ = s.store.Finalization(sessionID)
+		snapshot.PlaybackMode, _ = s.store.PlaybackMode(sessionID)
 		snapshot.Opening, _ = s.store.SessionOpening(sessionID)
 	}
 	return snapshot
@@ -275,7 +276,7 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 		} else {
 			v.sessionID = ""
 		}
-		status := SessionStatus{Opening: s.store.ActiveOpening(), Status: StatusActive, SessionID: claim.SessionID, Control: claim.Control, PracticeConfig: s.store.ActivePracticeConfig()}
+		status := SessionStatus{PlaybackMode: s.store.ActivePlaybackMode(), Opening: s.store.ActiveOpening(), Status: StatusActive, SessionID: claim.SessionID, Control: claim.Control, PracticeConfig: s.store.ActivePracticeConfig()}
 		_ = v.writeEnv(ctx, Envelope{Type: FrameSessionStatus, Data: status})
 		if claim.Control {
 			if hadActive && !wasController {
