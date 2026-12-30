@@ -112,11 +112,20 @@ func saveScore(tx *sql.Tx, score Score) error {
 // Load each snapshot once even when it has many dimensions. Both queries
 // share the same transaction and pair rows by immutable score ID.
 func readReports(tx *sql.Tx, sessionID string, latestOnly bool) ([]Score, error) {
-	limit := ""
-	if latestOnly {
-		limit = " LIMIT 1"
+	return readSelectedReports(tx, sessionID, latestOnly, 0)
+}
+
+// A comparison reads just the two requested snapshots, even with long histories.
+func readSelectedReports(tx *sql.Tx, sessionID string, latestOnly bool, version int) ([]Score, error) {
+	selection := " FROM scores WHERE session_id=? ORDER BY version DESC"
+	args := []any{sessionID}
+	if version > 0 {
+		selection = " FROM scores WHERE session_id=? AND version=?"
+		args = append(args, version)
+	} else if latestOnly {
+		selection += " LIMIT 1"
 	}
-	rows, err := tx.Query("SELECT id,version,overall,created_at,basis FROM scores WHERE session_id=? ORDER BY version DESC"+limit, sessionID)
+	rows, err := tx.Query("SELECT id,version,overall,created_at,basis"+selection, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -142,9 +151,7 @@ func readReports(tx *sql.Tx, sessionID string, latestOnly bool) ([]Score, error)
 	if err := rows.Err(); err != nil || len(reports) == 0 {
 		return reports, err
 	}
-	dims, err := tx.Query(`SELECT score_id,name,score FROM dimension_scores
- WHERE session_id=? AND score_id IN (SELECT id FROM scores WHERE session_id=? ORDER BY version DESC`+limit+`)
- ORDER BY score_id,id`, sessionID, sessionID)
+	dims, err := tx.Query("SELECT score_id,name,score FROM dimension_scores WHERE session_id=? AND score_id IN (SELECT id"+selection+") ORDER BY score_id,id", append([]any{sessionID}, args...)...)
 	if err != nil {
 		return nil, err
 	}

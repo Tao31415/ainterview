@@ -965,3 +965,95 @@ button.danger:enabled:hover {
 .retake-dialog .rescore-criterion {
   padding-top: 8px;
 }
+
+.comparison {
+  width: min(920px, 94vw);
+  font-variant-numeric: tabular-nums;
+}
+.comparison .export-body {
+  padding-block: 16px 22px;
+}
+.comparison p {
+  margin: 5px 0;
+  white-space: pre-wrap;
+}
+.comparison .comparison-title {
+  margin: 0 0 4px;
+  font-size: 19px;
+  font-weight: 600;
+}
+.compare-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.compare-side,
+.compare-grade {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+}
+.compare-side {
+  background: #f6f9fa;
+}
+.compare-side + .compare-side {
+  background: #f0f8f6;
+  border-color: #bcdbd6;
+}
+.compare-side .report-heading {
+  font-size: 16px;
+}
+.compare-side select {
+  padding: 5px 9px;
+}
+.compare-answer {
+  border-top: 1px solid var(--border);
+  margin-top: 10px;
+  padding-top: 8px;
+}
+.compare-answer small {
+  color: var(--muted);
+}
+.compare-answer p,
+.compare-grade > strong,
+.comparison .report-heading > strong {
+  font-size: 16px;
+}
+.compare-answer .answer-audio {
+  margin-bottom: 0;
+}
+.comparison h4 {
+  margin: 20px 0 4px;
+  font-size: 17px;
+}
+.comparison .comparison-warning {
+  background: #fff6e5;
+  color: #754608;
+  padding: 8px 12px;
+  border-radius: 8px;
+}
+.compare-dimension {
+  border-top: 1px solid var(--border);
+  margin-top: 12px;
+  padding-top: 12px;
+}
+.compare-delta {
+  color: #07594f;
+  background: #ddf3ed;
+  padding: 4px 12px;
+  border-radius: 20px;
+}
+.compare-answer mark {
+  background: #ffe6a1;
+  color: #382c0d;
+}
+@media (max-width: 680px) {
+  .compare-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .comparison .export-body {
+    padding: 14px;
+  }
+}

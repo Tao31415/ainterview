@@ -124,20 +124,7 @@ func (m *material) validate(rows []evaluation, rubric []interview.RubricDimensio
 		k := key{row.QuestionID, row.Name}
 		answers, known := m.byQuestion[row.QuestionID]
 		_, duplicate := values[k]
-		if !known || duplicate || row.SessionID != m.session || !hasContent(row.Reason) {
-			return ErrInvalidScore
-		}
-		switch row.Status {
-		case "scored":
-			text, ok := answers[row.MessageID]
-			if !ok || !validScore(row.Score) || !hasContent(row.Quote) || !strings.Contains(text, row.Quote) || !hasContent(row.Suggestion) {
-				return ErrInvalidScore
-			}
-		case "insufficient_evidence", "not_applicable":
-			if row.Score != nil || row.MessageID != 0 || row.Quote != "" || row.Suggestion != "" {
-				return ErrInvalidScore
-			}
-		default:
+		if !known || duplicate || row.SessionID != m.session || !validFeedback(row.DimensionFeedback, answers) {
 			return ErrInvalidScore
 		}
 		values[k] = row.DimensionFeedback
@@ -156,6 +143,22 @@ func (m *material) validate(rows []evaluation, rubric []interview.RubricDimensio
 		}
 	}
 	return nil
+}
+
+// Recheck old report references with the same rules used at scoring time.
+func validFeedback(d storage.DimensionFeedback, answers map[int64]string) bool {
+	if !hasContent(d.Reason) {
+		return false
+	}
+	switch d.Status {
+	case "scored":
+		text, ok := answers[d.MessageID]
+		return ok && validScore(d.Score) && hasContent(d.Quote) && strings.Contains(text, d.Quote) && hasContent(d.Suggestion)
+	case "insufficient_evidence", "not_applicable":
+		return d.Score == nil && d.MessageID == 0 && d.Quote == "" && d.Suggestion == ""
+	default:
+		return false
+	}
 }
 
 // Punctuation, whitespace or invisible separators alone do not constitute

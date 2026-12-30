@@ -130,7 +130,7 @@ func (s *sessionReads) cancel(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for r, cancel := range s.active {
-		if r.PathValue("id") == id {
+		if r.PathValue("id") == id || r.PathValue("source") == id {
 			cancel()
 		}
 	}
