@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Tao31415/ainterview/core/internal/audio"
@@ -43,6 +44,7 @@ type Conversation struct {
 	resumeOnce       sync.Once
 	transitions      sync.Mutex
 	scoring          map[string]context.CancelFunc
+	manualScoring    atomic.Pointer[scoringService]
 	pending          []*input
 	closing          *finalization
 	clientsMu        sync.Mutex

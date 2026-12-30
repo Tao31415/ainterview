@@ -115,7 +115,11 @@ func TestTransportFinalizationWithoutAnyUsableAnswer(t *testing.T) {
 			startTestSession(t, conn)
 			sendVoice(t, conn, mode, 5, 0)
 			sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
-			expectEvent(t, conn, FrameSessionStatus)
+			id := sessionIDOf(t, expectEvent(t, conn, FrameSessionStatus))
+			sendEnvelope(t, conn, Envelope{Type: FrameScoreRerun, Data: map[string]any{"session_id": id, "score_attempt": 0}})
+			if e := expectEvent(t, conn, FrameError).Data.(map[string]any); e["kind"] != "score_request" || e["session_id"] != id || e["message"] != "会话尚未收尾完成" {
+				t.Fatal("rerun accepted during finalization")
+			}
 			receive(t, asr.requests) <- "  "
 			idle := expectEvent(t, conn, FrameSessionIdle)
 			if idle.Data.(map[string]any)["scoring"] != false {

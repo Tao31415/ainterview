@@ -128,7 +128,13 @@ func (s *Store) insertPracticeConfig(p PracticeConfig) (PracticeConfig, error) {
 
 // ListPracticeConfigs returns saved configurations in stable creation order.
 func (s *Store) ListPracticeConfigs() ([]PracticeConfig, error) {
-	rows, err := s.db.Query(`SELECT ` + practiceColumns + ` FROM practice_configs ORDER BY created_at,id`)
+	return listPracticeConfigs(s.db)
+}
+
+func listPracticeConfigs(q interface {
+	Query(string, ...any) (*sql.Rows, error)
+}) ([]PracticeConfig, error) {
+	rows, err := q.Query(`SELECT ` + practiceColumns + ` FROM practice_configs ORDER BY created_at,id`)
 	if err != nil {
 		return nil, fmt.Errorf("query practice configs: %w", err)
 	}
