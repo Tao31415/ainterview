@@ -769,7 +769,8 @@ async function verify({
     dimensions: [{ name: "depth", score: n }],
   });
   const audio = process.argv.includes("--answer-audio");
-  const exporting = process.argv.includes("--export");
+  const exporting =
+    process.argv.includes("--export") || process.argv.includes("--deletion");
   if (audio || exporting || process.argv.includes("--review")) {
     const run = audio ? require("./answer-audio.cjs") : require("./review.cjs");
     await run({

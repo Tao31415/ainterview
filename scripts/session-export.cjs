@@ -22,6 +22,7 @@ module.exports = async function verifyExport({
   result,
   send,
   gate,
+  restart,
   session,
 }) {
   const id = session.session_id;
@@ -131,6 +132,30 @@ module.exports = async function verifyExport({
         );
     }
   };
+  if (process.argv.includes("--deletion")) {
+    const { meter, observe, verifyMarker } = require("./audio-meter.cjs");
+    await p.evaluate(observe, `(${meter.toString()})()`);
+    const measured = [];
+    for (const [i, m] of session.messages.filter((m) => m.audio).entries()) {
+      const cell = p.locator(`[data-answer="${m.id}"]`);
+      await click(cell, "回听原声");
+      const playing = cell.getByRole("button", { name: "停止回听" });
+      await playing.waitFor();
+      await playing.waitFor({ state: "hidden" });
+      measured.push(
+        verifyMarker(
+          await p.evaluate(() => window.rendered.at(-1)),
+          440 * (i + 1),
+        ),
+      );
+    }
+    console.log(
+      "PASS",
+      mode,
+      "M3 playback after review edits and restart",
+      measured,
+    );
+  }
   await checkNarrow();
   await p.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
@@ -244,6 +269,33 @@ module.exports = async function verifyExport({
     hold.release();
   }
   await checkNarrow();
+  if (process.argv.includes("--deletion")) {
+    await click(dialog, "取消导出");
+    assert.equal(downloads, 2);
+    await require("./session-deletion.cjs")({
+      p,
+      mode,
+      session,
+      other,
+      url,
+      state,
+      dataDir,
+      click,
+      check,
+      visible,
+      wait,
+      row,
+      detail,
+      history,
+      send,
+      result,
+      restart,
+      preview,
+      download,
+      selected,
+    });
+    return;
+  }
   fs.unlinkSync(path.join(dataDir, "audio", `${id}.pcm`));
   await click(dialog, "确认下载 ZIP");
   await visible(dialog, "已变化");

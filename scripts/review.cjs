@@ -210,6 +210,7 @@ module.exports = async function verifyReview({
       result,
       send,
       gate,
+      restart,
       session: restored,
     });
     return;
