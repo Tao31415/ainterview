@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAnswerPlayback } from "./AnswerAudio";
+import { DeliveryPanel } from "./DeliveryPanel";
 import { FinalizationNotice } from "./FinalizationNotice";
 import type { Citation } from "./QuestionFeedback";
 import { type Review, type ReviewMessage, ReviewPanel } from "./ReviewPanel";
@@ -347,6 +348,15 @@ export function ScorePanel({
               <p className="error" role="alert">
                 {requestError.message}
               </p>
+            )}
+            {current.review && (
+              <DeliveryPanel
+                key={`delivery-${id}`}
+                id={id}
+                review={current.review}
+                messages={current.messages}
+                deleted={!!current.recording_deleted}
+              />
             )}
             {current.review &&
               !pending.data?.some((item) => item.session_id === id) && (
