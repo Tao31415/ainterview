@@ -1174,15 +1174,18 @@ async function verify({
     "restart during scoring, retry during next session, unsent draft, interviewer-only session",
   );
 }
-runBrowser({
-  provider,
-  devices: simulatedDevices,
-  run: verify,
-  seed: process.argv.includes("--reports")
-    ? require("./score-reports.cjs").seed
-    : undefined,
-  playback: process.argv.includes("--sentences") ? "sentence" : "whole",
-}).catch((e) => {
-  console.error(e);
-  process.exitCode = 1;
-});
+module.exports = { provider, simulatedDevices };
+
+if (require.main === module)
+  runBrowser({
+    provider,
+    devices: simulatedDevices,
+    run: verify,
+    seed: process.argv.includes("--reports")
+      ? require("./score-reports.cjs").seed
+      : undefined,
+    playback: process.argv.includes("--sentences") ? "sentence" : "whole",
+  }).catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });

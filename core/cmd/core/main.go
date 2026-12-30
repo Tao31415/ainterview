@@ -5,16 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
-	"time"
 
 	"github.com/Tao31415/ainterview/core/internal/analysis"
 	"github.com/Tao31415/ainterview/core/internal/config"
@@ -25,63 +23,33 @@ import (
 	"github.com/Tao31415/ainterview/core/internal/transport"
 )
 
-func main() {
-	addr := envOr("CORE_ADDR", "127.0.0.1:8787")
-	configPath := envOr("CORE_CONFIG", "config.yaml")
-	dataDir := envOr("CORE_DATA_DIR", "data")
-
-	cfg, err := config.Load(configPath)
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			log.Print("core: could not load config, using defaults")
-		}
-		cfg = config.Default()
-	}
+func openCore(cfg *config.Config, configPath, dataDir string) (http.Handler, func(), error) {
 	store, err := storage.NewStore(
 		filepath.Join(dataDir, "ainterview.db"),
 		filepath.Join(dataDir, "audio"),
 	)
 	if err != nil {
-		log.Fatalf("core: open storage: %v", err)
+		return nil, nil, fmt.Errorf("core: open storage: %w", err)
 	}
-	defer store.Close()
+	fail := func(err error) (http.Handler, func(), error) {
+		store.Close()
+		return nil, nil, err
+	}
 	if _, err := store.EnsurePracticeConfig(cfg.Interview); err != nil {
-		log.Fatalf("core: import practice config: %v", err)
+		return fail(fmt.Errorf("core: import practice config: %w", err))
 	}
 	conversation, err := restoreConversation(store)
 	if err != nil {
-		log.Fatalf("core: load active session messages: %v", err)
+		return fail(fmt.Errorf("core: load active session messages: %w", err))
 	}
 	app := &coreApp{conversation: conversation, configPath: configPath}
 	providers, err := model.NewProviders(cfg)
 	if err != nil {
-		log.Fatalf("core: %s", providerConfigError(cfg, err))
+		return fail(fmt.Errorf("core: %s", providerConfigError(cfg, err)))
 	}
 	app.rebuildWith(cfg, providers)
 
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           app.routes(store),
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-
-	go func() {
-		log.Printf("core listening on %s", addr)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("core server error: %v", err)
-		}
-	}()
-
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	<-quit
-
-	log.Println("core shutting down")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := srv.Shutdown(ctx); err != nil {
-		log.Printf("core shutdown error: %v", err)
-	}
+	return app.routes(store), func() { store.Close() }, nil
 }
 
 // Replay only the active session. Never accept follow-ups with incomplete
