@@ -505,6 +505,45 @@ done
 
 浏览器音频来自合成信号。未使用真实麦克风、扬声器、真人录音或付费模型，未判断真实服务的建议质量。[#34](https://github.com/Tao31415/ainterview/issues/34) 第 5 项真实提速仍待测。表达分析、指定会话重跑与 M4 整体验收由切片 39–40 接续。
 
+### 切片 39 表达分析
+
+[工单 #41](https://github.com/Tao31415/ainterview/issues/41) 对应用户故事 33–34。基于[切片 38 的 PR #67](https://github.com/Tao31415/ainterview/pull/67) 合入 `main` 的 `2c5c43b`。在已结束的会话里展开「表达分析」，查看每段转录的语速、停顿和未计入原因。[计算口径与不可测场景](adr/0041-delivery-analysis.md)独立于评分报告版本。
+
+**2026-12-30 本机验收**　临时 SQLite、真实 Core 和 Vite、回环模型、Chromium 161.0.8219.4。浏览器每条通道各练三场。A、B 各有两段语音和一段文字。语音分别含 440 Hz 和 880 Hz 信号，各有两段 400 毫秒的声音。A 的段内停顿各 200 毫秒，B 仅将第一段停顿改为 400 毫秒。两段转录逆序返回。C 仅输入文字。
+
+| 通道与场次 | 计入转录 | 录音总时长 | 段内停顿 | 字/分钟 | 内容分 |
+| --- | --- | --- | --- | --- | --- |
+| Opus A | 2 段共 9 字 | 2.04 秒 | 2 次共 380 毫秒 | 264.7 | 86 |
+| Opus B | 2 段共 9 字 | 2.24 秒 | 2 次共 580 毫秒 | 241.1 | 86 |
+| PCM A | 2 段共 9 字 | 2.04 秒 | 2 次共 380 毫秒 | 264.7 | 86 |
+| PCM B | 2 段共 9 字 | 2.24 秒 | 2 次共 580 毫秒 | 241.1 | 86 |
+| 两通道 C | 只有文字 | 不可测 | 不可测 | 不可测 | 79 |
+
+- 录音位置取自输入帧，浏览器的每段时长和停顿与合成样本允许相差 50 毫秒。上表为一次实测。A、B 在同一轮提出两题，回答归属都待确认，评分请求没有场次专属的逐题索引。逐字段比较完整请求体，两场一致，整场得分和历史摘要一致。另用切片 38 专项回归有逐题索引的情况。
+- 375 像素下展开计算口径和每段结果，无横向溢出。重启后重新读取 A，改动录音第二段的一个字节，仅第一段计入。恢复后两段可测。只删录音后，即使此前的分析响应迟到，页面也不再展示旧数值。两场原报告均保留。
+- B 的第一段改为非回答，保存后只统计第二段。模拟读取失败后重试，内容分仍为 86，未新增评分请求。切换到纯文字场次再返回 A，只显示录音已删除和原报告。
+- Core 专项以 16 和 24 kHz 两段录音核对 13 字、3 秒、260 字/分钟和 2 次共 500 毫秒停顿。另测 150 毫秒边界、真实零次、仅标点、全静音、来源未知、旧位置缺失、文件替换和截短、只删录音后放回文件再重启、删除整场以及未结束会话。
+
+按[切片 27](#切片-27-和-m1-验收记录)准备 Playwright，系统需有 `sqlite3` 与 `unzip`。在仓库根目录执行下列完整回归。单独复测新场景用 `node scripts/verify-m1.cjs --delivery`。
+
+```sh
+(cd core && go test -race -shuffle=on -count=5 ./...)
+(cd core && go test -race -shuffle=on -count=1 -tags=baseline ./...)
+(cd core && go test -race -shuffle=on -count=20 -run '^Test(Score|StoreScore|ScoringRoute|TransportScore|TransportScoring|TransportOverlappingScores|SessionExport|SessionDeletion|AnswerAudio|Segmenter|ReviewLegacy|TransportFinalization|Evidence|Question|Delivery|SessionDelivery)' ./cmd/core ./internal/analysis ./internal/audio ./internal/model ./internal/storage ./internal/transport)
+(cd core && go vet ./... && go vet -tags=baseline ./... && go build ./... && go build -tags=baseline ./...)
+(cd ui && node_modules/.bin/biome check . && node_modules/.bin/tsc -b && node_modules/.bin/vite build)
+ui/node_modules/.bin/biome check --config-path=ui scripts/
+node --test --test-reporter=dot scripts/baseline/report.test.cjs
+node scripts/measure-baseline.cjs --report docs/measurements/paired-playback.json
+node scripts/verify-m1.cjs
+for flag in --practice --opening --context --sentences --review --answer-audio --export --deletion --reports --evidence --delivery
+do
+  node scripts/verify-m1.cjs "$flag" || exit 1
+done
+```
+
+本机验证只使用合成信号和模拟服务。未验证真人语速、设备噪声或真实模型质量。[#34](https://github.com/Tao31415/ainterview/issues/34) 第 5 项真实提速仍待测。指定历史会话重跑评分及 M4 整体验收留到切片 40。
+
 ## M5　同题重练
 
 从原报告选中一道题或一次追问，使用原问题和原评分维度开启独立会话。重练保留自己的回答和报告，练习者可以并列回听两次回答，查看同一维度的依据、分差和改进建议。
