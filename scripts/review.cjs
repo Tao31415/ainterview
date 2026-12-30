@@ -75,13 +75,39 @@ module.exports = async function verifyReview({
   await send(extra, second);
   await send(last, "谢谢。");
   assert.ok(!(await transcript.innerText()).includes("<"));
+  const audioURL = (session, mid) =>
+    new URL(`/sessions/${session}/messages/${mid}/audio`, url).href;
+  const activeID = await p
+    .getByTestId("active-practice")
+    .getAttribute("data-session");
+  const active = await detail(activeID);
+  assert.ok(active.messages.every((m) => m.audio === undefined));
+  assert.equal(
+    (await p.request.get(audioURL(activeID, active.messages[1].id))).status(),
+    404,
+  );
   const id = await end(1);
   const before = await detail(id);
   assert.deepEqual(
     before.review.questions.map((q) => q.text),
     [first, second],
   );
+  const voiceID = before.review.answers[0].message_id;
+  const wav = await p.request.get(audioURL(id, voiceID));
+  assert.equal(wav.status(), 200);
+  assert.equal(wav.headers()["content-type"], "audio/wav");
+  assert.equal(wav.headers()["cache-control"], "no-store");
+  assert.equal(
+    (await p.request.get(audioURL(id, before.messages[0].id))).status(),
+    404,
+  );
   const [q1, q2] = before.review.questions;
+  assert.deepEqual(
+    before.messages
+      .filter((m) => m.audio?.status === "ready")
+      .map((m) => m.text),
+    spoken,
+  );
   assert.equal(q2.kind, "followup");
   assert.deepEqual(
     before.review.answers.map((a) => a.source),
@@ -177,6 +203,14 @@ module.exports = async function verifyReview({
   state.holdReply.release();
   const secondID = await end(2);
   const b = await detail(secondID);
+  assert.equal(
+    (await p.request.get(audioURL(secondID, voiceID))).status(),
+    404,
+  );
+  assert.deepEqual(
+    await (await p.request.get(audioURL(id, voiceID))).body(),
+    await wav.body(),
+  );
   assert.deepEqual(
     b.review.questions.map((q) => q.text),
     [first, one, two, partial],

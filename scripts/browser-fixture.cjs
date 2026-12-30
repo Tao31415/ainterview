@@ -175,6 +175,7 @@ async function exercise(browser, scratch, mode, suite) {
       detail,
       restart,
       url,
+      dataDir: dir,
       version: browser.version(),
     });
     assert.deepEqual(errors, []);
