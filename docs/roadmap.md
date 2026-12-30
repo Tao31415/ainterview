@@ -370,6 +370,34 @@ node scripts/verify-m1.cjs --review
 node scripts/verify-m1.cjs --answer-audio
 ```
 
+### 切片 35 按场导出
+
+[工单 #37](https://github.com/Tao31415/ainterview/issues/37) 对应用户故事 25–26。[ADR 0037](adr/0037-session-export.md) 说明清单、确认和离线格式。选定已结束会话后，在「会话复盘」点「导出本场」。按题核对文字、原声范围和分数，再确认下载。完整解压后打开 `index.html`，无需启动 Core。
+
+**2026-12-30 本机验收**　使用隔离的 Core 数据目录、Vite、Chromium 161.0.8219.4、回环服务和合成输入。Opus 和 PCM 回退通道分别完成下列核对。
+
+| 场景 | 核对结果 |
+| --- | --- |
+| 选择 A，最新场次是 B | A 的项目背景题下有两段语音和一行文字补充，技术选型追问下有一段文字。手动调整归属、重启并完成 B 后再选 A。清单和离线页均为 2 题、4 段发言、2 段原声，A 总分 81 和维度分未被 B 的 93 分替换 |
+| 离线核对 | 在 375 像素视口核对预览，实际下载并解压。两个 WAV 均与按消息读取的原声逐字节相同。全新断网浏览器上下文用文件地址打开页面，核对回答顺序，两段音频均播放至结束，未发出网络请求 |
+| 资料范围 | B 仅有文字且尚无评分时可导出，包中只有离线页和清单。模拟 A 的录音文件丢失后，四段文字和原评分保留，包内没有音频。逐项检查无另一场原文、题库、角色、评分标准、模型凭据或服务地址 |
+| 确认前变化 | 预览后评分返回或录音消失，旧清单无法下载，重新核对后可继续。按 Esc 取消预览、在响应挂起时取消下载均未产生多余文件 |
+
+HTTP 回归还覆盖了旧场没有位置、未知来源、缺失发言、零分、同文不同录音、非回答排除、复盘修改、未结束会话、跨场确认、文件截短和等长替换。测试不使用真人录音、付费服务或物理设备。文件丢失由测试目录内移除合成录音模拟。删除操作和 M3 整体验收由切片 36 接续。多版报告由 M4 接续。
+
+按[切片 27](#切片-27-和-m1-验收记录)准备 Playwright，另需系统命令 `unzip`。在仓库根目录执行以下命令。其余五组浏览器回归见[切片 32](#切片-32-短句合成与-m2-验收)。
+
+```sh
+(cd core && go test -race -shuffle=on -count=5 ./... && go test -race -shuffle=on -count=1 -tags=baseline ./...)
+(cd core && go test -race -shuffle=on -count=20 -run '^Test(SessionExport|AnswerAudio|Segmenter|ReviewLegacy|TransportFinalization)' ./cmd/core ./internal/audio ./internal/transport)
+(cd core && go vet ./... && go vet -tags=baseline ./... && go build ./... && go build -tags=baseline ./...)
+(cd ui && node_modules/.bin/biome check . && node_modules/.bin/tsc -b && node_modules/.bin/vite build)
+ui/node_modules/.bin/biome check --config-path=ui scripts/
+node scripts/verify-m1.cjs --review
+node scripts/verify-m1.cjs --answer-audio
+node scripts/verify-m1.cjs --export
+```
+
 ## M4　评分报告
 
 - 整场保留总分和维度分。每题按适用维度给分，引用真实回答原句，解释原因并给出下一次能尝试的改进建议。点击依据可定位到 M3 的回答，录音可用时可回听。

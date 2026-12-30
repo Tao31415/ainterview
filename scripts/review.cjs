@@ -2,6 +2,8 @@
 // real Core. Each codec uses its own database and simulated devices.
 const assert = require("node:assert/strict");
 module.exports = async function verifyReview({
+  exporting,
+  dataDir,
   p,
   mode,
   state,
@@ -66,9 +68,13 @@ module.exports = async function verifyReview({
   for (const [i, text] of spoken.entries()) {
     state.recognition = gate();
     state.recognition.release(text);
-    await p.evaluate(() => window.speak());
-    await visible(p.getByTestId("barge-in"), `已触发 ${i + 1} 次`);
-    await p.evaluate(() => window.quiet());
+    if (exporting) {
+      await p.evaluate((hz) => window.markedAnswer(hz), 440 * (i + 1));
+    } else {
+      await p.evaluate(() => window.speak());
+      await visible(p.getByTestId("barge-in"), `已触发 ${i + 1} 次`);
+      await p.evaluate(() => window.quiet());
+    }
     await wait(() => state.speech.includes(replies.get(text)), "spoken answer");
   }
   await click(p, "关闭麦克风");
@@ -187,6 +193,27 @@ module.exports = async function verifyReview({
     mode,
     "mixed input, original order, two pages, cancellation, restore, restart",
   );
+  if (exporting) {
+    await require("./session-export.cjs")({
+      p,
+      mode,
+      state,
+      url,
+      dataDir,
+      detail,
+      history,
+      click,
+      visible,
+      check,
+      wait,
+      row,
+      result,
+      send,
+      gate,
+      session: restored,
+    });
+    return;
+  }
   await check(p, "llm");
   await click(p, "开始会话");
   await visible(transcript, first);

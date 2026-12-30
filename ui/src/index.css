@@ -612,3 +612,100 @@ summary::marker {
   height: 6px;
   accent-color: var(--brand);
 }
+
+.export-open {
+  color: var(--brand);
+  border-color: #9ecbc3;
+}
+.export-dialog {
+  width: min(600px, 94vw);
+  max-width: 94vw;
+  max-height: 88dvh;
+  box-sizing: border-box;
+  padding: 0;
+  border: none;
+  border-radius: 16px;
+  color: inherit;
+  box-shadow: 0 20px 60px #102e3440;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.export-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.export-dialog::backdrop {
+  background: #0a252c66;
+}
+.export-dialog header,
+.export-dialog footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  padding: 12px 18px;
+}
+.export-dialog header {
+  border-bottom: 1px solid var(--border);
+}
+.export-dialog h3 {
+  font-size: 18px;
+  margin: 0;
+}
+.export-dialog footer {
+  border-top: 1px solid var(--border);
+  justify-content: flex-end;
+}
+.export-dialog footer p {
+  flex: 1 1 235px;
+  margin: 0;
+}
+.export-dialog footer:empty {
+  display: none;
+}
+.export-body {
+  padding: 10px 18px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.export-counts {
+  font-weight: 600;
+  color: var(--brand);
+  font-size: 16px;
+}
+.export-score {
+  display: flex;
+  align-items: baseline;
+  gap: 2px 14px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.export-score .note {
+  margin: 0;
+}
+.export-group {
+  border-top: 1px solid var(--border);
+  padding: 14px 0 6px;
+}
+.export-group h4 {
+  margin: 4px 0;
+}
+.export-group article {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f3f7f7;
+  margin: 8px 0;
+}
+.export-group article p {
+  margin: 3px 0 0;
+}
+.export-range,
+.export-notice {
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.export-notice {
+  color: #874b10;
+}

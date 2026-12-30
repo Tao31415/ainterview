@@ -47,8 +47,12 @@ func (s *Store) SessionScore(id string) (ScoreState, Score, error) {
 		return ScoreState{}, Score{}, err
 	}
 	defer tx.Rollback()
+	return s.sessionScore(tx, id)
+}
+
+func (s *Store) sessionScore(tx *sql.Tx, id string) (ScoreState, Score, error) {
 	var state ScoreState
-	err = tx.QueryRow("SELECT status, attempt, failure FROM scoring_jobs WHERE session_id=?", id).Scan(&state.Status, &state.Attempt, &state.Error)
+	err := tx.QueryRow("SELECT status, attempt, failure FROM scoring_jobs WHERE session_id=?", id).Scan(&state.Status, &state.Attempt, &state.Error)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return ScoreState{}, Score{}, err
 	}

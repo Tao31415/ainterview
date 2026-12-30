@@ -67,7 +67,9 @@ func (a AnswerAudio) status(info os.FileInfo, err error) string {
 
 // Restrict both detail and playback to the same ended session and immutable
 // voice source. Inspect the file once, without reading samples for the list.
-func (s *Store) recordingIndex(id string, mid int64) (map[int64]*AnswerAudio, error) {
+func (s *Store) recordingIndex(q interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, id string, mid int64) (map[int64]*AnswerAudio, error) {
 	if !filepath.IsLocal(id) || filepath.Base(id) != id {
 		return nil, sql.ErrNoRows
 	}
@@ -81,7 +83,7 @@ func (s *Store) recordingIndex(id string, mid int64) (map[int64]*AnswerAudio, er
 		query += " AND m.id=?"
 		args = append(args, mid)
 	}
-	rows, err := s.db.Query(query, args...)
+	rows, err := q.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +111,7 @@ func (s *Store) recordingIndex(id string, mid int64) (map[int64]*AnswerAudio, er
 }
 
 func (s *Store) AnswerRecordings(id string) (map[int64]*AnswerAudio, error) {
-	return s.recordingIndex(id, 0)
+	return s.recordingIndex(s.db, id, 0)
 }
 
 type AnswerStream struct {
@@ -123,24 +125,38 @@ func (s *AnswerStream) Close() error { return s.file.Close() }
 // OpenAnswerAudio checks the selected bytes before streaming them. Never
 // expose the full recording, accept caller-supplied offsets or clamp ranges.
 func (s *Store) OpenAnswerAudio(id string, mid int64) (*AnswerStream, error) {
-	index, err := s.recordingIndex(id, mid)
+	index, err := s.recordingIndex(s.db, id, mid)
 	if err != nil {
 		return nil, err
 	}
-	a := index[mid]
+	return index[mid].open(s.audioDir, id)
+}
+
+func (a *AnswerAudio) open(dir, id string) (*AnswerStream, error) {
 	if a == nil || a.Status != "ready" {
 		return nil, sql.ErrNoRows
 	}
-	file, err := os.OpenInRoot(s.audioDir, id+".pcm")
+	file, err := os.OpenInRoot(dir, id+".pcm")
 	if err != nil {
 		return nil, sql.ErrNoRows
 	}
-	section := io.NewSectionReader(file, a.Start*2, a.size())
-	checksum := crc32.NewIEEE()
-	n, err := io.Copy(checksum, section)
-	if err != nil || n != a.size() || checksum.Sum32() != a.checksum {
+	if err := a.copyChecked(io.Discard, file); err != nil {
 		file.Close()
 		return nil, sql.ErrNoRows
 	}
 	return &AnswerStream{SectionReader: io.NewSectionReader(file, a.Start*2, a.size()), file: file, SampleRate: a.SampleRate}, nil
+}
+
+// Use a disposable destination. On an incomplete read or a checksum mismatch
+// the caller must discard the copy, even if all writes succeeded.
+func (a *AnswerAudio) copyChecked(dst io.Writer, file *os.File) error {
+	sum := crc32.NewIEEE()
+	n, err := io.Copy(io.MultiWriter(dst, sum), io.NewSectionReader(file, a.Start*2, a.size()))
+	if err != nil {
+		return err
+	}
+	if n != a.size() || sum.Sum32() != a.checksum {
+		return ErrRecordingChanged
+	}
+	return nil
 }

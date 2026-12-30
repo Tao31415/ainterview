@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { AnswerAudio, type AnswerPlayer, type Recording } from "./AnswerAudio";
+import { SessionExport } from "./SessionExport";
 
 export type ReviewMessage = {
   id: number;
@@ -297,6 +298,11 @@ export function ReviewPanel({
           {active.length} 题 · {review.answers.length} 段发言
         </small>
       </div>
+      {draft || saving ? (
+        <p className="note">请先保存或取消复盘修改，再导出本场。</p>
+      ) : (
+        <SessionExport id={id} stop={player.stop} />
+      )}
       <div className="review-tabs">
         {views.map((v) => (
           <button
