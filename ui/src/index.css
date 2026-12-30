@@ -575,3 +575,40 @@ summary::marker {
 .review .history-messages li {
   display: block;
 }
+
+.answer-audio {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin: 8px 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.answer-audio button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  padding: 6px 10px;
+}
+.answer-audio button span {
+  font-size: 11px;
+}
+.answer-audio button:enabled {
+  color: var(--brand);
+  border-color: #9ecbc3;
+}
+.answer-audio[data-playing="true"] button:enabled {
+  color: white;
+  background: var(--brand);
+  border-color: var(--brand);
+}
+.answer-audio progress {
+  flex: 1 0 56px;
+  min-width: 0;
+  max-width: 100%;
+  height: 6px;
+  accent-color: var(--brand);
+}

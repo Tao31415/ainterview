@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { useAnswerPlayback } from "./AnswerAudio";
 import { FinalizationNotice } from "./FinalizationNotice";
-import { type Review, ReviewPanel } from "./ReviewPanel";
+import { type Review, type ReviewMessage, ReviewPanel } from "./ReviewPanel";
 import type { Envelope, Finalization, PracticeConfig } from "./transport";
 
 interface ScoreState {
@@ -22,7 +23,7 @@ interface SessionDetail extends ScoreState {
   review?: Review;
   finalization?: Finalization;
   practice_config: PracticeConfig | null;
-  messages: { id: number; role: string; text: string }[];
+  messages: ReviewMessage[];
   score: {
     overall: number;
     dimensions: { name: string; score: number }[];
@@ -88,15 +89,25 @@ function statusLabel(item: ScoreState) {
 }
 
 interface Props {
+  audioBusy: boolean;
   endedId: string;
   connected: boolean;
   send: (env: Envelope) => void;
   requestError?: { id: string; message: string };
 }
 
-export function ScorePanel({ endedId, connected, send, requestError }: Props) {
+export function ScorePanel({
+  endedId,
+  connected,
+  send,
+  requestError,
+  audioBusy,
+}: Props) {
   const [selectedId, setSelectedId] = useState(storedSelection);
+  const id = selectedId || endedId;
+  const player = useAnswerPlayback(id, audioBusy);
   function select(id: string) {
+    player.stop();
     setSelectedId(id);
     try {
       sessionStorage.setItem(selectionKey, id);
@@ -104,7 +115,6 @@ export function ScorePanel({ endedId, connected, send, requestError }: Props) {
       // Selection still lives in React state.
     }
   }
-  const id = selectedId || endedId;
   const sessions = useQuery({
     queryKey: historyKey,
     queryFn: ({ signal }) =>
@@ -260,6 +270,7 @@ export function ScorePanel({ endedId, connected, send, requestError }: Props) {
             {current.review ? (
               <ReviewPanel
                 key={id}
+                player={player}
                 id={id}
                 review={current.review}
                 messages={current.messages}
