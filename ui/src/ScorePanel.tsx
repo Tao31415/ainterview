@@ -73,7 +73,7 @@ export function useScoreUpdates() {
     id: string;
     message: string;
   }>();
-  async function refresh(queryKey: string[]) {
+  async function refresh(queryKey: readonly unknown[]) {
     await client.cancelQueries({ queryKey });
     await client.invalidateQueries({ queryKey });
   }
@@ -91,6 +91,18 @@ export function useScoreUpdates() {
     void client.cancelQueries({ queryKey });
     void client.cancelQueries({ queryKey: historyKey });
     if (scope === "session") {
+      // A detail fetched before the deletion can still contain this source.
+      // An initial read has no cached data to tell us which source it uses.
+      for (const [key, detail] of client.getQueriesData<SessionDetail | null>({
+        queryKey: ["session"],
+        fetchStatus: "fetching",
+      })) {
+        if (
+          key[1] !== id &&
+          (detail === undefined || detail?.retake?.session_id === id)
+        )
+          void refresh(key);
+      }
       client.setQueryData(queryKey, null);
       client.setQueriesData<SessionDetail | null>(
         { queryKey: ["session"] },
