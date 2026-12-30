@@ -54,6 +54,7 @@ async function verifyReports({
     "权重 未知",
     "标准 未知",
     "引用原句未知",
+    "本版没有可核实的题面，无法重练。",
   ])
     await visible(report, text);
   assert.doesNotMatch(await report.innerText(), /original/);

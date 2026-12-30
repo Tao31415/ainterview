@@ -8,6 +8,7 @@ export type FrameType =
   | "provider.check"
   | "provider.result"
   | "session.start"
+  | "session.retake"
   | "session.end"
   | "opening.audio.end"
   | "opening.playback"
@@ -54,7 +55,14 @@ export interface Finalization {
   save_failed?: boolean;
 }
 
+export interface RetakeSource {
+  session_id: string;
+  report_version: number;
+  question_id: string;
+}
+
 export interface Opening {
+  single_question?: boolean;
   text: "pending" | "ready" | "failed" | "skipped";
   audio: "idle" | "pending" | "ready" | "failed" | "skipped";
   attempt: number;
@@ -87,6 +95,7 @@ export interface ReplyState {
 }
 
 export interface SessionStatusData {
+  retake?: RetakeSource;
   playback_mode?: "whole" | "sentence";
   opening?: Opening;
   finalization?: Finalization;

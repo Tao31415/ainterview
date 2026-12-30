@@ -387,9 +387,10 @@ type sessionMessageResponse struct {
 }
 
 type sessionDetailResponse struct {
-	Reports          []reportResponse `json:"reports"`
-	RecordingDeleted bool             `json:"recording_deleted,omitempty"`
-	Review           *storage.Review  `json:"review,omitempty"`
+	Retake           *storage.RetakeSource `json:"retake,omitempty"`
+	Reports          []reportResponse      `json:"reports"`
+	RecordingDeleted bool                  `json:"recording_deleted,omitempty"`
+	Review           *storage.Review       `json:"review,omitempty"`
 	storage.ScoreState
 	Finalization   *storage.Finalization    `json:"finalization,omitempty"`
 	SessionID      string                   `json:"session_id"`
@@ -484,8 +485,14 @@ func sessionDetailHandler(store *storage.Store) http.HandlerFunc {
 			http.Error(w, "无法读取本场练习配置", http.StatusInternalServerError)
 			return
 		}
+		source, err := store.SessionRetake(id)
+		if err != nil {
+			http.Error(w, "无法读取重练来源", http.StatusInternalServerError)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(sessionDetailResponse{
+			Retake:           source,
 			RecordingDeleted: deleted, Review: review,
 			ScoreState:     state,
 			Finalization:   finalization,

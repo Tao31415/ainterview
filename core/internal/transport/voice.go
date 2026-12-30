@@ -209,6 +209,11 @@ func (v *voicePipeline) publish(in *input, kind FrameType, text string, err erro
 		v.fail(in.lifetime, in.sessionID, err)
 		return
 	}
+	// A retake accepts consecutive voice and text answers to the same
+	// question. Do not start an interviewer turn or reserve a playback ID.
+	if opening := v.store.ActiveOpening(); opening != nil && opening.SingleQuestion {
+		in.cancelReply()
+	}
 	var replyID uint32
 	if v.framed && in.reply.Err() == nil {
 		replyID = nextReplyID.Add(1)

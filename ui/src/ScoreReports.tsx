@@ -4,6 +4,12 @@ import {
   type Feedback,
   QuestionFeedback,
 } from "./QuestionFeedback";
+import {
+  type RetakeControls,
+  RetakeDialog,
+  type RetakeQuestion,
+  retakeIssue,
+} from "./Retake";
 import type { ReviewMessage } from "./ReviewPanel";
 
 export type ScoreReport = {
@@ -24,17 +30,21 @@ export type ScoreReport = {
 
 export function ReportBody({
   report,
+  retake,
   messages,
   previous,
   reviewVersion,
   locate,
 }: {
   report: ScoreReport;
+  retake?: RetakeControls;
   messages?: ReviewMessage[];
   reviewVersion?: number;
   locate?: (target?: Citation) => void;
   previous?: boolean;
 }) {
+  const [question, setQuestion] = useState<RetakeQuestion>();
+  const issue = retake && retakeIssue(report);
   const ids = report.answer_message_ids;
   const answers = new Map(
     messages?.filter((m) => m.role === "user").map((m) => [m.id, m]),
@@ -99,6 +109,15 @@ export function ReportBody({
           )}
         </>
       )}
+      {issue && <p className="note">{issue}</p>}
+      {retake && question && (
+        <RetakeDialog
+          report={report}
+          controls={retake}
+          question={question}
+          cancel={() => setQuestion(undefined)}
+        />
+      )}
       {report.feedback && (
         <QuestionFeedback
           version={report.version}
@@ -106,6 +125,14 @@ export function ReportBody({
           reviewVersion={reviewVersion}
           locate={locate}
           answers={answers}
+          onRetake={
+            retake && !issue
+              ? (q) => {
+                  retake.stop?.();
+                  setQuestion(q);
+                }
+              : undefined
+          }
         />
       )}
     </div>
@@ -115,6 +142,7 @@ export function ReportBody({
 // The parent keys this view by session. Follow new results unless the reader
 // explicitly chose an earlier report. Never use the current job as a report.
 export function ScoreReports({
+  retake,
   reports,
   messages,
   previous,
@@ -122,6 +150,7 @@ export function ScoreReports({
   locate,
 }: {
   reports: ScoreReport[];
+  retake: RetakeControls;
   messages: ReviewMessage[];
   previous: boolean;
   reviewVersion?: number;
@@ -166,6 +195,7 @@ export function ScoreReports({
       <ReportBody
         key={report.version}
         report={report}
+        retake={retake}
         messages={messages}
         locate={locate}
         reviewVersion={reviewVersion}

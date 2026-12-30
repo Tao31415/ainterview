@@ -6,6 +6,7 @@ import {
   type Finalization,
   type Opening,
   type ReplyState,
+  type RetakeSource,
   type SessionSnapshotData,
   type SessionStatusData,
   useTransport,
@@ -14,6 +15,7 @@ import {
 import { ConfigPanel } from "./ConfigPanel";
 import { FinalizationNotice } from "./FinalizationNotice";
 import { Readiness, deviceError, useReadiness } from "./Readiness";
+import { RetakeOrigin } from "./Retake";
 import { ScorePanel, useScoreUpdates } from "./ScorePanel";
 import type { Cleanup } from "./SessionDeletion";
 import { openingLabel, openingPlayer } from "./opening";
@@ -73,6 +75,9 @@ export default function App() {
   const [finalization, setFinalization] = useState<Finalization>();
   const endingRef = useRef("");
   const [sessionStatus, setSessionStatus] = useState("idle");
+  const [retake, setRetake] = useState<RetakeSource>();
+  const onRetakeStarted = useRef<(() => void) | undefined>();
+  const practicePanel = useRef<HTMLElement>(null);
   const [sessionPractice, setSessionPractice] = useState("");
   const [practiceConfigID, setPracticeConfigID] = useState("");
   const turnIdRef = useRef(0);
@@ -85,6 +90,7 @@ export default function App() {
       else audioPipeRef.current?.play(data);
     },
     onDisconnect() {
+      onRetakeStarted.current = undefined;
       readiness.disconnect();
       framed.current = false;
       clearReply();
@@ -224,10 +230,29 @@ export default function App() {
       auto &&
       !snapshot &&
       activeRef.current &&
-      current?.text === "pending" &&
-      current.audio === "idle"
+      ((current?.text === "pending" && current.audio === "idle") ||
+        (current?.single_question && current.audio === "pending"))
     )
       void startAudio();
+  }
+
+  function startRetake(
+    source: RetakeSource,
+    voice: boolean,
+    onStarted?: () => void,
+  ) {
+    enableMicOnStart.current = voice;
+    onRetakeStarted.current = onStarted;
+    setAudioError(null);
+    send({
+      type: "session.retake",
+      data: {
+        ...source,
+        opening_mode: voice ? "voice" : "text",
+        request_id: crypto.randomUUID(),
+      },
+    });
+    practicePanel.current?.scrollIntoView({ block: "start" });
   }
 
   function startSession(voice: boolean) {
@@ -357,6 +382,9 @@ export default function App() {
 
     setControl(isControl);
     setSessionStatus(data.status);
+    setRetake(data.retake);
+    if (data.control && data.retake) onRetakeStarted.current?.();
+    onRetakeStarted.current = undefined;
     setSessionPractice(data.practice_config?.name ?? "配置未知");
     setBudgetError(null);
     setTranscript(messages);
@@ -367,11 +395,14 @@ export default function App() {
   function onDeleted(item: Cleanup) {
     const id = item.session_id;
     if (item.scope === "session") {
+      setRetake((old) => (old?.session_id === id ? undefined : old));
       setEvents((old) =>
         old.filter(
           (env) =>
             (env.data as { session_id?: string } | undefined)?.session_id !==
-            id,
+              id &&
+            (env.data as { retake?: RetakeSource } | undefined)?.retake
+              ?.session_id !== id,
         ),
       );
       setEndedId((old) => (old === id ? "" : old));
@@ -493,6 +524,12 @@ export default function App() {
           : undefined,
       );
       setEvents((prev) => [...prev, env]);
+      return;
+    }
+    if (env.type === "error" && data?.kind === "retake") {
+      enableMicOnStart.current = false;
+      onRetakeStarted.current = undefined;
+      setAudioError(data.message ?? "无法开始重练。");
       return;
     }
     if (data?.session_id && data.session_id !== sessionRef.current) return;
@@ -657,7 +694,7 @@ export default function App() {
             retryCore={() => void health.refetch()}
             send={send}
           />
-          <section className="panel">
+          <section className="panel" ref={practicePanel}>
             <div className="section-heading">
               <h2>面试练习</h2>
               <span className="hint">
@@ -679,13 +716,22 @@ export default function App() {
                 本场配置 · {sessionPractice}
               </p>
             )}
-            {sessionStatus === "active" && (
-              <p className="hint" data-testid="playback-mode">
-                本场回复 ·{" "}
-                {mode === "sentence" && framed.current
-                  ? "短句合成"
-                  : "整段合成"}
+            {(sessionStatus === "active" || finalizing) && retake && (
+              <RetakeOrigin source={retake} />
+            )}
+            {sessionStatus === "active" && opening?.single_question ? (
+              <p className="hint">
+                本场只练这一题，可分段回答。答完点「结束会话」获取独立报告。
               </p>
+            ) : (
+              sessionStatus === "active" && (
+                <p className="hint" data-testid="playback-mode">
+                  本场回复 ·{" "}
+                  {mode === "sentence" && framed.current
+                    ? "短句合成"
+                    : "整段合成"}
+                </p>
+              )
             )}
             <p className="hint" aria-live="polite">
               {!connected || !health.isSuccess
@@ -697,9 +743,13 @@ export default function App() {
                     : retryText
                       ? "请重试开场或结束本场。"
                       : active
-                        ? micOn
-                          ? "麦克风已开启，可随时打断面试官。"
-                          : "可以输入文字，关闭麦克风时仅接收文字回复。"
+                        ? opening?.single_question
+                          ? micOn
+                            ? "麦克风已开启，可继续补充回答。"
+                            : "请用文字作答，或在语音检查通过后开启麦克风。"
+                          : micOn
+                            ? "麦克风已开启，可随时打断面试官。"
+                            : "可以输入文字，关闭麦克风时仅接收文字回复。"
                         : !practiceConfigID
                           ? "请先加载并选择练习配置。"
                           : !readiness.textReady
@@ -817,6 +867,12 @@ export default function App() {
             </div>
           </section>
           <ScorePanel
+            retake={{
+              busy: sessionStatus !== "idle",
+              textReady: connected && health.isSuccess && readiness.textReady,
+              voiceReady: connected && readiness.voiceReady,
+              start: startRetake,
+            }}
             onDeleted={onDeleted}
             audioBusy={
               micOn ||

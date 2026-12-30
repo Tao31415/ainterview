@@ -12,13 +12,14 @@ import (
 // Opening is absent for sessions started by older clients. Question identifies
 // the committed first question even when another assistant turn follows it.
 type Opening struct {
-	Text        string `json:"text"`
-	Audio       string `json:"audio"`
-	Question    string `json:"question,omitempty"`
-	Message     string `json:"message,omitempty"`
-	PlaybackID  string `json:"playback_id,omitempty"`
-	RetryClosed bool   `json:"retry_closed,omitempty"`
-	Attempt     int    `json:"attempt"`
+	SingleQuestion bool   `json:"single_question,omitempty"`
+	Text           string `json:"text"`
+	Audio          string `json:"audio"`
+	Question       string `json:"question,omitempty"`
+	Message        string `json:"message,omitempty"`
+	PlaybackID     string `json:"playback_id,omitempty"`
+	RetryClosed    bool   `json:"retry_closed,omitempty"`
+	Attempt        int    `json:"attempt"`
 }
 
 func (s *Store) StartSessionWithOpening(p PracticeConfig, voice bool) (string, error) {
