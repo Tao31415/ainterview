@@ -103,6 +103,26 @@ export function ConfigPanel({
       <h2 id="settings-title">配置</h2>
       {config.data ? (
         <>
+          {!config.data.llm.model.trim() && (
+            <div className="first-use">
+              <strong>先设置对话生成</strong>
+              <p>
+                选择服务商，填写模型名称和服务地址或 API
+                Key。保存后点击「对话生成」旁的「检查」，通过后就能用文字练习。语音可以稍后配置。
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  const input = document.getElementById("model-provider");
+                  const section = input?.closest("details");
+                  if (section) section.open = true;
+                  input?.focus();
+                }}
+              >
+                设置对话模型
+              </button>
+            </div>
+          )}
           <PracticeConfigPanel onSelectionChange={onSelectionChange} />
           <h3>模型与语音</h3>
           <ConfigEditor config={config.data} />
@@ -208,6 +228,7 @@ function ConfigEditor({ config }: { config: AppConfig }) {
             Provider
             <input
               value={draft[key].provider}
+              id={key === "llm" ? "model-provider" : undefined}
               placeholder="openai"
               list={`${key}-options`}
               onChange={(e) => updateSection(key, { provider: e.target.value })}

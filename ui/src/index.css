@@ -167,6 +167,23 @@ pre {
   font-size: 14px;
   margin-top: 8px;
 }
+.first-use {
+  margin-top: 12px;
+  border-left: 3px solid var(--brand);
+  border-radius: 0 8px 8px 0;
+  background: #eff9f7;
+  padding: 12px 16px;
+  font-size: 14px;
+}
+.first-use p {
+  margin: 5px 0 10px;
+}
+.first-use button {
+  color: var(--brand);
+}
+#model-provider {
+  scroll-margin-top: 100px;
+}
 .check-row {
   display: grid;
   grid-template-columns: 1fr 1fr auto;
