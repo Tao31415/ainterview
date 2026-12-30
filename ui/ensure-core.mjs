@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 globalThis.__ainterviewCore ??= { child: null };
 const state = globalThis.__ainterviewCore;
 
-function coreTarget() {
+export function resolveCoreTarget() {
   return (
     process.env.CORE_TARGET ??
     `http://${process.env.CORE_ADDR ?? "127.0.0.1:8787"}`
@@ -14,7 +14,7 @@ function coreTarget() {
 }
 
 function healthUrl() {
-  return `${coreTarget().replace(/\/$/, "")}/healthz`;
+  return `${resolveCoreTarget().replace(/\/$/, "")}/healthz`;
 }
 
 async function healthy(timeoutMs = 800) {

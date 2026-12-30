@@ -1,8 +1,8 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
-import { ensureCore, stopCore } from "./ensure-core.mjs";
+import { ensureCore, resolveCoreTarget, stopCore } from "./ensure-core.mjs";
 
-const coreTarget = process.env.CORE_TARGET ?? "http://127.0.0.1:8787";
+const coreTarget = resolveCoreTarget();
 const wsTarget = coreTarget.replace(/^http/, "ws");
 
 export default defineConfig({
@@ -11,7 +11,7 @@ export default defineConfig({
     {
       name: "ensure-core",
       async configureServer(server) {
-        await ensureCore();
+        // go run may still be compiling when the developer quits Vite.
         server.httpServer?.once("close", () => stopCore());
         process.once("exit", () => stopCore());
         process.once("SIGINT", () => {
@@ -22,6 +22,7 @@ export default defineConfig({
           stopCore();
           process.exit(0);
         });
+        await ensureCore();
       },
     },
   ],
