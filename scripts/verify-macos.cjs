@@ -18,8 +18,11 @@ const {
 } = require("./browser-fixture.cjs");
 const { provider, simulatedDevices } = require("./verify-m1.cjs");
 
-async function verify(mode, browser, binary, home, previous) {
-  const service = provider({ detailedScores: Boolean(previous) });
+const practice = require("./macos-practice.cjs");
+const upgrade = require("./macos-upgrade.cjs");
+
+async function verify(mode, browser, binary, home, scenario, previous) {
+  const service = provider({ detailedScores: Boolean(scenario) });
   const host = "127.0.0.1";
   const number = await port();
   const url = `http://${host}:${number}/`;
@@ -70,10 +73,10 @@ async function verify(mode, browser, binary, home, previous) {
   };
   const conflict = http.createServer((_, res) => res.end("ok"));
   try {
-    if (previous) {
+    if (scenario) {
       service.server.listen(0, host);
       await once(service.server, "listening");
-      await require("./macos-upgrade.cjs")({
+      await scenario({
         mode,
         home,
         previous,
@@ -219,6 +222,25 @@ async function main() {
   const previous = process.argv[3] && path.resolve(process.argv[3]);
   if (previous)
     execFileSync("/usr/bin/codesign", ["--verify", "--strict", previous]);
+  const version = (bundle) =>
+    execFileSync(
+      "/usr/bin/plutil",
+      [
+        "-extract",
+        "CFBundleShortVersionString",
+        "raw",
+        "-o",
+        "-",
+        path.join(bundle, "Contents/Info.plist"),
+      ],
+      { encoding: "utf8" },
+    ).trim();
+  console.log(
+    "Installed",
+    version(app),
+    "previous",
+    previous ? version(previous) : "none",
+  );
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ainterview-macos-"));
   try {
     const installed = path.join(scratch, "安装目录", "AI 面试机.app");
@@ -238,20 +260,19 @@ async function main() {
         "Chromium",
         browser.version(),
       );
+
+      const old = previous && path.join(previous, "Contents/MacOS/ainterview");
+      const scenarios = [["fresh"], ["practice", practice]];
+      if (old)
+        scenarios.push(
+          ["upgrade", upgrade, old],
+          ["practice-upgrade", practice, old],
+        );
       for (const mode of ["opus", "pcm"]) {
-        const home = path.join(scratch, mode);
-        fs.mkdirSync(home);
-        await verify(mode, browser, binary, home);
-        if (previous) {
-          const upgradeHome = path.join(scratch, `${mode}-upgrade`);
-          fs.mkdirSync(upgradeHome);
-          await verify(
-            mode,
-            browser,
-            binary,
-            upgradeHome,
-            path.join(previous, "Contents/MacOS/ainterview"),
-          );
+        for (const [name, run, from] of scenarios) {
+          const home = path.join(scratch, `${mode}-${name}`);
+          fs.mkdirSync(home);
+          await verify(mode, browser, binary, home, run, from);
         }
       }
     } finally {
