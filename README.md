@@ -21,7 +21,7 @@
 
 若提示端口占用或版本不兼容，先退出使用 `127.0.0.1:8787` 的程序，包括正在运行的源码 Core。若启动超时，检查端口、磁盘空间和目录权限后重试。浏览器未自动打开时，可在 Core 已就绪后按提示访问 [本机练习页](http://127.0.0.1:8787/)。
 
-安装版把模型配置、数据库和录音保存到 `~/Library/Application Support/ainterview/current/`。替换应用包不会改动这些资料。详见[本机启动规则](docs/adr/0046-macos-launcher.md)。
+安装版把模型配置、数据库和录音保存到 `~/Library/Application Support/ainterview/current/`。替换应用包不会改动这些资料。详见[本机启动规则](docs/adr/0046-macos-launcher.md)。验证安装包时，请使用[干净 Mac 验收清单](docs/macos-acceptance.md)，在专用测试账户中操作。
 
 #### 升级与恢复
 
@@ -256,6 +256,8 @@ pnpm dev
 # 默认 http://localhost:5173；启动时自动探测并拉起 Core
 ```
 
-`pnpm dev` 启动时会先探测 Core（默认 `http://127.0.0.1:8787/healthz`）：已运行则直接复用，未运行则自动以 `go run ./cmd/core` 拉起并等待健康检查通过；Vite 退出时会关闭由其拉起的 Core。可用 `CORE_TARGET` / `CORE_ADDR` 覆盖目标地址，`CORE_BIN` 指定预编译的 Core 可执行文件。
+`pnpm dev` 启动时会先探测 Core（默认 `http://127.0.0.1:8787/healthz`）：已运行则直接复用，未运行则自动以 `go run ./cmd/core` 拉起并等待健康检查通过；Vite 退出时会关闭由其拉起的 Core。启动未完成就退出时也会停止本次拉起的 Core。可用 `CORE_BIN` 指定预编译的 Core 可执行文件。
+
+要与安装版同时调试，给源码 Core 另选端口，例如在 `ui/` 执行 `CORE_ADDR=127.0.0.1:8788 pnpm dev`。健康检查、HTTP 和双工通道都使用这个地址。连接已启动的 Core 时，可用 `CORE_TARGET` 指定完整 URL，它优先于 `CORE_ADDR`。源码版和安装版请分别使用自己的资料目录。
 
 UI 通过 Vite 代理将 `/healthz`、`/config`、`/practice-configs`、`/score`、`/sessions`、`/ws` 转发到 Core。
