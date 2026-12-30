@@ -89,6 +89,7 @@ function provider() {
         index &&
         !process.argv.includes("--evidence") &&
         !process.argv.includes("--compare") &&
+        !process.argv.includes("--retake-deletion") &&
         !process.argv.includes("--rescore")
       ) {
         const evaluations = index.questions.flatMap((q) =>
@@ -793,8 +794,13 @@ async function verify({
     overall: n,
     dimensions: [{ name: "depth", score: n }],
   });
-  if (process.argv.includes("--compare")) {
+  if (
+    process.argv.includes("--compare") ||
+    process.argv.includes("--retake-deletion")
+  ) {
     return require("./comparison.cjs")({
+      history,
+      dataDir,
       p,
       mode,
       state,
