@@ -27,10 +27,10 @@ func TestScorerScoresTranscript(t *testing.T) {
 	})
 
 	msgs := []storage.Message{
-		{Role: "user", Content: "I built a compiler."},
+		{ID: 1, Role: "user", Content: "I built a compiler."},
 		{Role: "assistant", Content: "Tell me more."},
 	}
-	score, err := scorer.Score(context.Background(), "sess-1", msgs)
+	score, err := scorer.Score(context.Background(), "sess-1", msgs, &storage.ScoringScope{Pending: []int64{1}})
 	if err != nil {
 		t.Fatalf("Score: %v", err)
 	}
@@ -45,7 +45,7 @@ func TestScorerScoresTranscript(t *testing.T) {
 func TestScorerRejectsNonJSON(t *testing.T) {
 	llm := fakeLLM{response: "not json"}
 	scorer := NewScorer(llm, nil)
-	_, err := scorer.Score(context.Background(), "sess-1", nil)
+	_, err := scorer.Score(context.Background(), "sess-1", []storage.Message{{ID: 1, Role: "user", Content: "sample"}}, &storage.ScoringScope{Pending: []int64{1}})
 	if err == nil {
 		t.Fatalf("expected error for non-JSON response")
 	}

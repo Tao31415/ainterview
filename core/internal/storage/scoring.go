@@ -26,6 +26,7 @@ type ScoreState struct {
 
 // ScoreConditions deliberately excludes credentials and the service URL.
 type ScoreConditions struct {
+	Scope    *ScoringScope               `json:"scope,omitempty"`
 	Endpoint string                      `json:"endpoint"`
 	Model    string                      `json:"model"`
 	Rubric   []interview.RubricDimension `json:"rubric"`
@@ -133,6 +134,7 @@ func (s *Store) commitScoring(id string, attempt int, score Score, failure strin
 			return err
 		}
 		basis.AnswerMessageIDs = score.Basis.AnswerMessageIDs
+		basis.Feedback = score.Basis.Feedback
 		score.Basis = basis
 		if err := saveScore(tx, score); err != nil {
 			return err
@@ -140,6 +142,8 @@ func (s *Store) commitScoring(id string, attempt int, score Score, failure strin
 	}
 	return tx.Commit()
 }
+
+var ErrNoAnswers = errors.New("no available answers")
 
 // StartScoring claims exactly one attempt. For a retry the previous attempt
 // number is a precondition, even when the new attempt also fails immediately.
@@ -166,6 +170,11 @@ func (s *Store) StartScoring(id string, attempt int, rerun *ScoreConditions) (in
             WHERE session_id=? AND status=? AND attempt=?
             RETURNING attempt, conditions`, ScoreRunning, id, expected, attempt)
 	} else {
+		scope, err := captureScope(tx, id)
+		if err != nil {
+			return 0, ScoreConditions{}, err
+		}
+		rerun.Scope = scope
 		data, err := json.Marshal(rerun)
 		if err != nil {
 			return 0, ScoreConditions{}, err
@@ -183,6 +192,21 @@ func (s *Store) StartScoring(id string, attempt int, rerun *ScoreConditions) (in
 	}
 	if err := json.Unmarshal([]byte(raw), &saved); err != nil {
 		return 0, saved, err
+	}
+	// Older failed jobs have no grouping. Capture it once on their first retry.
+	if saved.Scope == nil {
+		scope, err := captureScope(tx, id)
+		if err != nil {
+			return 0, saved, err
+		}
+		saved.Scope = scope
+		data, err := json.Marshal(saved)
+		if err != nil {
+			return 0, saved, err
+		}
+		if _, err = tx.Exec("UPDATE scoring_jobs SET conditions=? WHERE session_id=?", string(data), id); err != nil {
+			return 0, saved, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, ScoreConditions{}, err

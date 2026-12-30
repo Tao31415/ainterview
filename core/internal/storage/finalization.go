@@ -204,6 +204,7 @@ func (s *Store) CompleteFinalization(info *Finalization, tail []FinalInput, cond
 	}
 	job := ScoreState{Status: ScoreSkipped}
 	if conditions != nil && HasAnswer(msgs) {
+		conditions.Scope = scoringScope(review)
 		job = ScoreState{Status: ScoreRunning, Attempt: 1}
 	} else {
 		conditions = nil

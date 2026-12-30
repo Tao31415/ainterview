@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/Tao31415/ainterview/core/internal/interview"
@@ -38,8 +39,9 @@ func (s *Scorer) Conditions(p *model.Providers) *storage.ScoreConditions {
 
 // scoreResponse is the JSON shape the LLM is asked to return.
 type scoreResponse struct {
-	Overall    *float64 `json:"overall"`
-	Dimensions []struct {
+	Evaluations []evaluation `json:"evaluations"`
+	Overall     *float64     `json:"overall"`
+	Dimensions  []struct {
 		Name  string   `json:"name"`
 		Score *float64 `json:"score"`
 	} `json:"dimensions"`
@@ -53,22 +55,14 @@ func validScore(n *float64) bool {
 }
 
 // Score evaluates the transcript messages and returns a storage.Score.
-func (s *Scorer) Score(ctx context.Context, sessionID string, messages []storage.Message) (storage.Score, error) {
-	system := s.buildSystemPrompt()
-
-	answerIDs := make([]int64, 0)
-	history := make([]model.Message, 0, len(messages))
-	for _, m := range messages {
-		if strings.TrimSpace(m.Content) != "" {
-			if m.Role == "user" {
-				answerIDs = append(answerIDs, m.ID)
-			}
-			history = append(history, model.Message{Role: m.Role, Content: m.Content})
-		}
+func (s *Scorer) Score(ctx context.Context, sessionID string, messages []storage.Message, scope *storage.ScoringScope) (storage.Score, error) {
+	input, err := prepareMaterial(sessionID, messages, scope, len(s.rubric) > 0)
+	if err != nil {
+		return storage.Score{}, err
 	}
-
+	system := s.buildSystemPrompt() + input.instructions()
 	var response strings.Builder
-	err := s.llm.StreamChat(ctx, system, history, func(delta string) error {
+	err = s.llm.StreamChat(ctx, system, input.history, func(delta string) error {
 		response.WriteString(delta)
 		return nil
 	})
@@ -77,8 +71,8 @@ func (s *Scorer) Score(ctx context.Context, sessionID string, messages []storage
 	}
 
 	var parsed scoreResponse
-	if err := json.Unmarshal([]byte(response.String()), &parsed); err != nil ||
-		!validScore(parsed.Overall) || len(parsed.Dimensions) != len(s.rubric) {
+	if !decodeScore(response.String(), &parsed) || !validScore(parsed.Overall) ||
+		len(parsed.Dimensions) != len(s.rubric) || input.validate(parsed.Evaluations, s.rubric) != nil {
 		return storage.Score{}, ErrInvalidScore
 	}
 
@@ -90,7 +84,7 @@ func (s *Scorer) Score(ctx context.Context, sessionID string, messages []storage
 		}
 		values[d.Name] = *d.Score
 	}
-	score := storage.Score{Basis: storage.ReportBasis{AnswerMessageIDs: answerIDs}, SessionID: sessionID, Overall: *parsed.Overall}
+	score := storage.Score{Basis: storage.ReportBasis{AnswerMessageIDs: input.ids, Feedback: input.feedback}, SessionID: sessionID, Overall: *parsed.Overall}
 	for _, d := range s.rubric {
 		value, ok := values[d.Name]
 		if !ok {
@@ -100,6 +94,50 @@ func (s *Scorer) Score(ctx context.Context, sessionID string, messages []storage
 		score.Dimensions = append(score.Dimensions, storage.DimensionScore{Name: d.Name, Score: value})
 	}
 	return score, nil
+}
+
+// encoding/json otherwise accepts duplicate names, merging or overwriting
+// their values. A second quote, score or session ID makes the result ambiguous.
+func decodeScore(raw string, result *scoreResponse) bool {
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(result) != nil || decoder.Decode(new(any)) != io.EOF {
+		return false
+	}
+	return uniqueFields(json.NewDecoder(strings.NewReader(raw)))
+}
+
+func uniqueFields(d *json.Decoder) bool {
+	token, err := d.Token()
+	if err != nil {
+		return false
+	}
+	switch token {
+	case json.Delim('{'):
+		seen := make(map[string]bool)
+		for d.More() {
+			field, err := d.Token()
+			name, ok := field.(string)
+			if err != nil || !ok {
+				return false
+			}
+			name = strings.ToLower(name)
+			if seen[name] || !uniqueFields(d) {
+				return false
+			}
+			seen[name] = true
+		}
+	case json.Delim('['):
+		for d.More() {
+			if !uniqueFields(d) {
+				return false
+			}
+		}
+	default:
+		return true
+	}
+	_, err = d.Token()
+	return err == nil
 }
 
 func (s *Scorer) buildSystemPrompt() string {

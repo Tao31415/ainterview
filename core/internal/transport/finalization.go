@@ -127,8 +127,8 @@ func (f *finalization) advance() {
 	var msgs []storage.Message
 	var state storage.ScoreState
 	var err error
+	var conditions *storage.ScoreConditions
 	if !f.saveFailed {
-		var conditions *storage.ScoreConditions
 		if scorer != nil {
 			conditions = scorer.Conditions(f.providers)
 		}
@@ -150,7 +150,7 @@ func (f *finalization) advance() {
 	}
 	f.broadcast(context.Background(), FrameSessionIdle, idle, "")
 	if idle.Scoring && scorer != nil {
-		f.startScoring(id, msgs, state.Attempt, scorer)
+		f.startScoring(id, msgs, state.Attempt, scorer, conditions.Scope)
 	}
 }
 

@@ -76,10 +76,12 @@ func newExport(ctx context.Context, m *storage.SessionMaterials) (*exportManifes
 	}
 
 	groupByID := make(map[string]int)
+	visibleQuestions := make(map[string]bool)
 	for _, q := range m.Review.Questions {
 		if q.State == "dismissed" {
 			continue
 		}
+		visibleQuestions[q.ID] = true
 		label := "待确认题面"
 		if q.State == "active" {
 			out.Questions++
@@ -154,6 +156,24 @@ func newExport(ctx context.Context, m *storage.SessionMaterials) (*exportManifes
 			}
 		}
 		out.Reports[i].AnswerMessageIDs = ids
+		if r.Feedback == nil {
+			continue
+		}
+		// Even a different dimension's free-form explanation can echo an
+		// excluded turn. Withhold this version's whole commentary in that
+		// case, without changing the local report or other versions.
+		excluded := len(ids) != len(r.AnswerMessageIDs)
+		for _, q := range r.Feedback.Questions {
+			if !visibleQuestions[q.ID] {
+				excluded = true
+			}
+		}
+		if excluded {
+			out.Reports[i].Feedback = nil
+			notice(fmt.Sprintf("第 %d 版涉及已排除的发言或题面，已省略本版逐题评价。", r.Version))
+		} else if r.Feedback.ReviewVersion != m.Review.Version {
+			notice(fmt.Sprintf("第 %d 版保留评分时的题目归属，原句链接按发言编号指向当前复盘。", r.Version))
+		}
 	}
 	if ignored != 0 {
 		notice(fmt.Sprintf("已排除 %d 段标为非回答的发言及原声。", ignored))
