@@ -1,3 +1,4 @@
+import type { RetakeQuestion } from "./Retake";
 import type { ReviewMessage } from "./ReviewPanel";
 
 type Dimension = {
@@ -47,7 +48,9 @@ export function QuestionFeedback({
   reviewVersion,
   locate,
   answers,
+  onRetake,
 }: {
+  onRetake?: (q: RetakeQuestion) => void;
   version: number;
   feedback: Feedback;
   reviewVersion?: number;
@@ -93,6 +96,22 @@ export function QuestionFeedback({
           {q.state !== "answered" && (
             <p className="note">{unavailable[q.state]}</p>
           )}
+          {onRetake &&
+            (q.state === "pending_question" ||
+            q.kind === "candidate" ||
+            !q.text.trim() ? (
+              <p className="note">
+                题面尚未核实，请先确认题面并重跑评分后再重练。
+              </p>
+            ) : (
+              <button
+                type="button"
+                className="export-open"
+                onClick={() => onRetake(q)}
+              >
+                重练此题
+              </button>
+            ))}
           {q.dimensions.map((d) => {
             const message =
               d.status === "scored" ? answers.get(d.message_id) : undefined;

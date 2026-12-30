@@ -5,6 +5,7 @@ import { DeliveryPanel } from "./DeliveryPanel";
 import { FinalizationNotice } from "./FinalizationNotice";
 import type { Citation } from "./QuestionFeedback";
 import { Rescore } from "./Rescore";
+import { type RetakeControls, RetakeOrigin } from "./Retake";
 import { type Review, type ReviewMessage, ReviewPanel } from "./ReviewPanel";
 import { type ScoreReport, ScoreReports } from "./ScoreReports";
 import {
@@ -12,7 +13,12 @@ import {
   SessionDeletion,
   deleteMaterials,
 } from "./SessionDeletion";
-import type { Envelope, Finalization, PracticeConfig } from "./transport";
+import type {
+  Envelope,
+  Finalization,
+  PracticeConfig,
+  RetakeSource,
+} from "./transport";
 
 interface ScoreState {
   session_id: string;
@@ -29,6 +35,7 @@ interface SessionSummary extends ScoreState {
 }
 
 interface SessionDetail extends ScoreState {
+  retake?: RetakeSource;
   recording_deleted?: boolean;
   review?: Review;
   finalization?: Finalization;
@@ -82,6 +89,10 @@ export function useScoreUpdates() {
     void client.cancelQueries({ queryKey: historyKey });
     if (scope === "session") {
       client.setQueryData(queryKey, null);
+      client.setQueriesData<SessionDetail | null>(
+        { queryKey: ["session"] },
+        (d) => (d?.retake?.session_id === id ? { ...d, retake: undefined } : d),
+      );
       client.setQueryData<SessionSummary[]>(historyKey, (rows) =>
         rows?.filter((row) => row.session_id !== id),
       );
@@ -121,6 +132,7 @@ function statusLabel(item: ScoreState) {
 }
 
 interface Props {
+  retake: RetakeControls;
   onDeleted: (item: Cleanup) => void;
   audioBusy: boolean;
   endedId: string;
@@ -130,6 +142,7 @@ interface Props {
 }
 
 export function ScorePanel({
+  retake,
   onDeleted,
   endedId,
   connected,
@@ -269,6 +282,12 @@ export function ScorePanel({
                 {statusLabel(current)}
               </strong>
             </div>
+            {current.retake && (
+              <RetakeOrigin
+                source={current.retake}
+                question={current.messages[0]?.text}
+              />
+            )}
             {current.practice_config ? (
               <details
                 key={`practice-${id}`}
@@ -317,6 +336,11 @@ export function ScorePanel({
             <ScoreReports
               key={`reports-${id}`}
               reports={current.reports}
+              retake={{
+                ...retake,
+                stop: player.stop,
+                onStarted: () => select(""),
+              }}
               reviewVersion={current.review?.version}
               locate={current.review ? locate : undefined}
               messages={current.messages}

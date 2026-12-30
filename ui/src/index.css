@@ -943,3 +943,25 @@ button.danger:enabled:hover {
 .rescore-criterion p {
   white-space: pre-wrap;
 }
+
+.retake-origin {
+  overflow-wrap: anywhere;
+}
+.retake-question {
+  padding: 14px 16px;
+  border-left: 3px solid var(--brand);
+  background: #f1f7f6;
+  border-radius: 4px 10px 10px 4px;
+}
+.retake-question small {
+  color: var(--brand);
+}
+.retake-question p {
+  margin: 4px 0;
+  white-space: pre-wrap;
+  font-size: 17px;
+  font-weight: 600;
+}
+.retake-dialog .rescore-criterion {
+  padding-top: 8px;
+}
