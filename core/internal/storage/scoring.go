@@ -135,6 +135,10 @@ func (s *Store) StartScoring(id string, attempt int, rerun *ScoreConditions) (in
 		return 0, ScoreConditions{}, err
 	}
 	defer tx.Rollback()
+	var exists int
+	if err := tx.QueryRow("SELECT 1 FROM sessions WHERE id=? AND ended_at IS NOT NULL", id).Scan(&exists); err != nil {
+		return 0, ScoreConditions{}, err
+	}
 	var raw string
 	var row *sql.Row
 	if rerun == nil {

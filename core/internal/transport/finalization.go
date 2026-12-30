@@ -150,7 +150,7 @@ func (f *finalization) advance() {
 	}
 	f.broadcast(context.Background(), FrameSessionIdle, idle, "")
 	if idle.Scoring && scorer != nil {
-		go f.runScoring(id, msgs, state.Attempt, scorer)
+		f.startScoring(id, msgs, state.Attempt, scorer)
 	}
 }
 

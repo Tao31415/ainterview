@@ -42,6 +42,7 @@ type Conversation struct {
 	// Provider calls run outside it. mu guards commits racing with cancellation.
 	resumeOnce       sync.Once
 	transitions      sync.Mutex
+	scoring          map[string]context.CancelFunc
 	pending          []*input
 	closing          *finalization
 	clientsMu        sync.Mutex

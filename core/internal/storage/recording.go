@@ -73,7 +73,7 @@ func (s *Store) recordingIndex(q interface {
 	if !filepath.IsLocal(id) || filepath.Base(id) != id {
 		return nil, sql.ErrNoRows
 	}
-	query := `SELECT m.id,a.sample_rate,a.start_sample,a.end_sample,a.checksum
+	query := `SELECT m.id,s.recording_deleted,a.sample_rate,a.start_sample,a.end_sample,a.checksum
  FROM messages m JOIN sessions s ON s.id=m.session_id
  JOIN review_sources r ON r.message_id=m.id
  LEFT JOIN answer_recordings a ON a.message_id=m.id
@@ -93,9 +93,14 @@ func (s *Store) recordingIndex(q interface {
 	var statErr error
 	for rows.Next() {
 		var message int64
+		var deleted bool
 		var rate, start, end, checksum sql.NullInt64
-		if err := rows.Scan(&message, &rate, &start, &end, &checksum); err != nil {
+		if err := rows.Scan(&message, &deleted, &rate, &start, &end, &checksum); err != nil {
 			return nil, err
+		}
+		if deleted {
+			out[message] = &AnswerAudio{Status: "deleted"}
+			continue
 		}
 		if info == nil && statErr == nil {
 			info, statErr = os.Lstat(s.AudioPath(id))

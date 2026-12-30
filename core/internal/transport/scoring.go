@@ -13,6 +13,8 @@ import (
 // Only the original no-payload v1 command may select the latest session.
 // A targeted retry must never silently switch to a different session.
 func (s *Server) handleScoring(ctx context.Context, v *voicePipeline, env Envelope) {
+	s.transitions.Lock()
+	defer s.transitions.Unlock()
 	payload, _ := env.Data.(map[string]any)
 	id, _ := payload["session_id"].(string)
 	previous, hasAttempt := payload["score_attempt"].(float64)
@@ -83,27 +85,40 @@ func (s *Server) handleScoring(ctx context.Context, v *voicePipeline, env Envelo
 			storage.ScoreState
 		}{SessionRef{id}, storage.ScoreState{Status: storage.ScoreRunning, Attempt: attempt}}, "")
 	}
-	go s.runScoring(id, msgs, attempt, scorer)
+	s.startScoring(id, msgs, attempt, scorer)
 }
 
 // Scoring outlives the requesting connection but only updates its own session.
-func (s *Server) runScoring(id string, msgs []storage.Message, attempt int, scorer *analysis.Scorer) {
+// Called with transitions held, before deletion can invalidate the job.
+func (s *Server) startScoring(id string, msgs []storage.Message, attempt int, scorer *analysis.Scorer) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	score, err := scorer.Score(ctx, id, msgs)
-	if err == nil {
-		err = ctx.Err()
+	if s.scoring == nil {
+		s.scoring = make(map[string]context.CancelFunc)
 	}
-	var failure string
-	if err != nil {
-		failure = model.FailureMessage(err)
-		if errors.Is(err, analysis.ErrInvalidScore) {
-			failure = "评分结果无效，请检查总分、维度名称和各项分数后重试。"
+	s.scoring[id] = cancel
+	go func() {
+		defer cancel()
+		score, err := scorer.Score(ctx, id, msgs)
+		if err == nil {
+			err = ctx.Err()
 		}
-	} else {
-		score.CreatedAt = time.Now()
-	}
-	s.finishScoring(id, attempt, score, failure)
+		var failure string
+		if err != nil {
+			failure = model.FailureMessage(err)
+			if errors.Is(err, analysis.ErrInvalidScore) {
+				failure = "评分结果无效，请检查总分、维度名称和各项分数后重试。"
+			}
+		} else {
+			score.CreatedAt = time.Now()
+		}
+		s.transitions.Lock()
+		defer s.transitions.Unlock()
+		if s.scoring[id] == nil {
+			return
+		}
+		delete(s.scoring, id)
+		s.finishScoring(id, attempt, score, failure)
+	}()
 }
 
 func (s *Server) finishScoring(id string, attempt int, score storage.Score, failure string) {

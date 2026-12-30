@@ -144,7 +144,9 @@ func newExport(ctx context.Context, m *storage.SessionMaterials) (*exportManifes
 	if ignored != 0 {
 		notice(fmt.Sprintf("已排除 %d 段标为非回答的发言及原声。", ignored))
 	}
-	if out.Clips == 0 {
+	if m.RecordingDeleted {
+		notice("本场录音已删除，仅导出可用的文字和成绩。")
+	} else if out.Clips == 0 {
 		notice("本场没有可导出的原声。")
 	}
 	return out, nil
@@ -162,6 +164,8 @@ func describeAnswer(m *storage.SessionMaterials, a storage.Answer, text string) 
 		case "ready":
 			answer.Range = span
 			answer.File = fmt.Sprintf("audio/%d.wav", a.MessageID)
+		case "deleted":
+			answer.Note = "录音已删除，无法回听。"
 		case "unlocated":
 			answer.Note = "缺少可靠的录音位置，未导出原声。"
 		case "incomplete":
