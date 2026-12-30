@@ -854,3 +854,63 @@ button.danger:enabled:hover {
   outline-offset: 2px;
   scroll-margin-block: 30vh;
 }
+
+.delivery {
+  margin: 16px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.delivery summary {
+  color: var(--brand);
+  cursor: pointer;
+}
+.delivery small {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 13px;
+}
+.delivery-total {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 24px;
+  background: #eff9f7;
+  border-radius: 8px;
+  padding: 12px;
+}
+.delivery-total strong {
+  display: block;
+  color: #065e54;
+  font-size: 17px;
+}
+.delivery .delivery-total p {
+  flex-basis: 100%;
+  margin: 0;
+}
+.delivery ul {
+  list-style: none;
+  padding: 0;
+  margin: 10px 0;
+}
+.delivery li {
+  border-bottom: 1px solid var(--border);
+  padding: 8px 0;
+}
+.delivery li span,
+.delivery li small {
+  display: block;
+  color: var(--muted);
+}
+.delivery li span {
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.delivery details {
+  margin: 12px 0;
+}
