@@ -21,7 +21,7 @@ function gate() {
   return { promise, release };
 }
 
-function provider() {
+function provider({ detailedScores = false } = {}) {
   const state = {
     asr: [],
     scores: [],
@@ -87,6 +87,7 @@ function provider() {
       // The evidence scenario exercises the raw response, including omissions.
       if (
         index &&
+        !detailedScores &&
         !process.argv.includes("--evidence") &&
         !process.argv.includes("--compare") &&
         !process.argv.includes("--retake-deletion") &&
@@ -1174,7 +1175,7 @@ async function verify({
     "restart during scoring, retry during next session, unsent draft, interviewer-only session",
   );
 }
-module.exports = { provider, simulatedDevices };
+module.exports = { provider, simulatedDevices, gate, microphone };
 
 if (require.main === module)
   runBrowser({
