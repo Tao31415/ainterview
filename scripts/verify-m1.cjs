@@ -792,6 +792,19 @@ async function verify({
     overall: n,
     dimensions: [{ name: "depth", score: n }],
   });
+  if (process.argv.includes("--retake")) {
+    return require("./retake.cjs")({
+      p,
+      mode,
+      state,
+      history,
+      detail,
+      row,
+      restart,
+      gate,
+      result,
+    });
+  }
   if (process.argv.includes("--rescore")) {
     return require("./rescore.cjs")({
       p,
