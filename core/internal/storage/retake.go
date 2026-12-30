@@ -21,6 +21,11 @@ CREATE TABLE IF NOT EXISTS session_retakes (
     request_id TEXT NOT NULL UNIQUE
 );
 CREATE INDEX IF NOT EXISTS retakes_by_source ON session_retakes(source_session_id);
+CREATE TABLE IF NOT EXISTS retake_comparisons (
+    session_id TEXT PRIMARY KEY REFERENCES session_retakes(session_id) ON DELETE CASCADE,
+    source_version INTEGER NOT NULL,
+    retake_version INTEGER NOT NULL
+);
 `
 
 type RetakeSource struct {
