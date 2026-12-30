@@ -385,8 +385,9 @@ type sessionMessageResponse struct {
 }
 
 type sessionDetailResponse struct {
-	RecordingDeleted bool            `json:"recording_deleted,omitempty"`
-	Review           *storage.Review `json:"review,omitempty"`
+	Reports          []reportResponse `json:"reports"`
+	RecordingDeleted bool             `json:"recording_deleted,omitempty"`
+	Review           *storage.Review  `json:"review,omitempty"`
 	storage.ScoreState
 	Finalization   *storage.Finalization    `json:"finalization,omitempty"`
 	SessionID      string                   `json:"session_id"`
@@ -465,16 +466,12 @@ func sessionDetailHandler(store *storage.Store) http.HandlerFunc {
 		for _, m := range msgs {
 			messages = append(messages, sessionMessageResponse{ID: m.ID, Audio: recordings[m.ID], Role: m.Role, Text: m.Content})
 		}
-		var score *scoreResponse
-		state, sc, err := store.SessionScore(id)
+		state, scores, err := store.SessionReports(id)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if sc.SessionID != "" {
-			resp := toScoreResponse(sc)
-			score = &resp
-		}
+		score, reports := reportResponses(scores)
 		finalization, err := store.Finalization(id)
 		if err != nil {
 			http.Error(w, "cannot read finalization", http.StatusInternalServerError)
@@ -493,6 +490,7 @@ func sessionDetailHandler(store *storage.Store) http.HandlerFunc {
 			SessionID:      id,
 			Messages:       messages,
 			Score:          score,
+			Reports:        reports,
 			PracticeConfig: practice,
 		})
 	}

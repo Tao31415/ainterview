@@ -13,7 +13,7 @@
     h1, h2, p { margin: 0 }
     h1 { font-size: 1.8rem; letter-spacing: .03em }
     h2 { font-size: 1.15rem; margin-top: 4px }
-    h2, article p { white-space: pre-wrap }
+    h2, article p, .criterion { white-space: pre-wrap }
     small, footer { display: block; color: #526962; font-size: .86rem }
     b, a { color: #08695f }
     header p { margin: 12px 0; font-weight: 600 }
@@ -34,12 +34,16 @@
     <small>{{date .StartedAt}} 至 {{date .EndedAt}}</small>
     <p>{{.Questions}} 题 · {{.Answers}} 段发言 · {{.Clips}} 段原声</p>
   </header>
-  {{with .Score}}
-  <section aria-label="面试评分">
-    <b>面试评分</b>
+  {{range $index, $report := .Reports}}
+  <section aria-label="第 {{.Version}} 版评分报告">
+    <b>评分报告 · 第 {{.Version}} 版{{if eq $index 0}} · 最新成功{{end}}</b>
     <h2>总分 {{.Overall}}</h2>
-    {{range .Dimensions}}<p>{{.Name}} · {{.Score}}</p>{{end}}
-    <small>评分时间 {{date .CreatedAt}}</small>
+    <small>评分时间 {{date .CreatedAt}} · 模型 {{if .Model}}{{.Model}}{{else}}未知{{end}}</small>
+    {{range .Dimensions}}
+    <p>{{.Name}} · {{.Score}}</p>
+    <small class="criterion">权重 {{if .Weight}}{{.Weight}}{{else}}未知{{end}} · 标准 {{if .Criteria}}{{.Criteria}}{{else}}未知{{end}}</small>
+    {{else}}<small>未记录维度分</small>{{end}}
+    <small>引用原句未知。{{if .AnswerMessageIDs}}包内送评发言{{range .AnswerMessageIDs}} <a href="#answer-{{.}}">第 {{.}} 号</a>{{end}}{{else if eq .AnswerMessageIDs nil}}送评发言未知。{{else}}包内没有对应的送评发言。{{end}}</small>
   </section>
   {{end}}
   {{if .Notices}}<aside>{{range .Notices}}<p>{{.}}</p>{{end}}</aside>{{end}}
@@ -54,7 +58,7 @@
     <b>{{.Label}}</b>
     {{if .Text}}<h2>{{.Text}}</h2>{{end}}
     {{range .Answers}}
-    <article>
+    <article id="answer-{{.MessageID}}">
       <small>{{.Source}} · 发言 {{.MessageID}}</small>
       <p>{{.Text}}</p>
       {{if .Note}}<small>{{.Note}}</small>{{end}}

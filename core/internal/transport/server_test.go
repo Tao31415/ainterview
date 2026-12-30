@@ -977,7 +977,11 @@ func TestTransportScoreRerun(t *testing.T) {
 		t.Fatalf("Score: %v", err)
 	}
 	if score.Overall != 82 || len(score.Dimensions) != 1 || score.Dimensions[0].Score != 82 {
-		t.Fatalf("expected latest-only stored score, got %+v", score)
+		t.Fatalf("expected latest stored score, got %+v", score)
+	}
+	_, reports, err := store.SessionReports(id)
+	if err != nil || len(reports) != 2 || reports[0].Overall != 82 || reports[1].Overall != 81 || len(reports[1].Dimensions) != 1 || reports[1].Dimensions[0].Score != 81 {
+		t.Fatal("earlier report was replaced")
 	}
 }
 

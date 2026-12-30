@@ -17,7 +17,7 @@ type SessionMaterials struct {
 	Review             *Review
 	Messages           []Message
 	Missing            []MissingInput
-	Score              Score
+	Reports            []Score
 	ScoreStatus        string
 	RecordingDeleted   bool
 	audioDir           string
@@ -50,11 +50,11 @@ func (s *Store) ExportMaterials(ctx context.Context, id string) (*SessionMateria
 	if info != nil {
 		m.Missing = info.Missing
 	}
-	state, score, err := s.sessionScore(tx, id)
+	state, reports, err := s.sessionReports(tx, id, false)
 	if err != nil {
 		return nil, err
 	}
-	m.Score, m.ScoreStatus = score, state.Status
+	m.Reports, m.ScoreStatus = reports, state.Status
 	return m, nil
 }
 
