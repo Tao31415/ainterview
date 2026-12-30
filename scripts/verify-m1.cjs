@@ -111,6 +111,7 @@ function provider() {
       state.holdSegment?.release();
       state.holdOpening?.release();
       state.recognition?.release("");
+      for (const pending of state.asr) pending.release("");
       for (const entry of state.scores) entry.release({});
     },
   };
@@ -164,6 +165,15 @@ function simulatedDevices() {
     const dest = audio.createMediaStreamDestination();
     const osc = audio.createOscillator();
     const gain = audio.createGain();
+    // Mark both sides of a 200 ms pause on the microphone sample clock.
+    window.markedAnswer = (frequency) => {
+      const t = audio.currentTime + 0.04;
+      osc.frequency.value = frequency;
+      gain.gain.setValueAtTime(0.3, t);
+      gain.gain.setValueAtTime(0, t + 0.4);
+      gain.gain.setValueAtTime(0.3, t + 0.6);
+      gain.gain.setValueAtTime(0, t + 1);
+    };
     window.speak = () => {
       gain.gain.value = 0.3;
     };
@@ -737,7 +747,16 @@ async function verifyContext(p, state, history, detail, restart) {
   assert.equal((await history()).length, 2);
 }
 
-async function verify({ p, mode, state, history, detail, restart, url }) {
+async function verify({
+  p,
+  mode,
+  state,
+  history,
+  detail,
+  restart,
+  url,
+  dataDir,
+}) {
   const row = (id) => p.locator(`button.history-item[title="会话 ${id}"]`);
   const selected = p.getByTestId("history-detail");
   const expectSelection = async (id, text) => {
@@ -749,8 +768,11 @@ async function verify({ p, mode, state, history, detail, restart, url }) {
     overall: n,
     dimensions: [{ name: "depth", score: n }],
   });
-  if (process.argv.includes("--review")) {
-    await require("./review.cjs")({
+  const audio = process.argv.includes("--answer-audio");
+  if (audio || process.argv.includes("--review")) {
+    const run = audio ? require("./answer-audio.cjs") : require("./review.cjs");
+    await run({
+      dataDir,
       p,
       mode,
       state,

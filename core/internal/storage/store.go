@@ -156,7 +156,7 @@ CREATE TABLE IF NOT EXISTS dimension_scores (
 	name TEXT,
 	score REAL
 );`
-	if _, err := s.db.Exec(schema + reviewSchema); err != nil {
+	if _, err := s.db.Exec(schema + reviewSchema + recordingSchema); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	// Older databases already have sessions, so add the snapshot columns
@@ -193,7 +193,7 @@ func (s *Store) resumeOpenSession() error {
 	if err != nil {
 		return fmt.Errorf("query open session: %w", err)
 	}
-	f, err := os.OpenFile(filepath.Join(s.audioDir, id+".pcm"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(filepath.Join(s.audioDir, id+".pcm"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("reopen audio file: %w", err)
 	}
@@ -279,7 +279,7 @@ func (s *Store) StartPractice(p PracticeConfig, mode, playback string) (string, 
 	// A session row is also a recovery marker. Do not commit one until
 	// the recording can be opened, or a failed start will revive on restart.
 	path := s.AudioPath(id)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return "", fmt.Errorf("open audio file: %w", err)
 	}
@@ -394,18 +394,27 @@ func (s *Store) SaveMessage(role, content string) error {
 	return nil
 }
 
-// AppendAudio appends an uplink audio chunk to the session audio file in real
-// time.
-func (s *Store) AppendAudio(data []byte) error {
+// AppendAudio returns the first sample actually written. Inspect the open
+// file after the append so reconnects and process restarts need no counters.
+func (s *Store) AppendAudio(data []byte) (int64, error) {
 	s.finalizeMu.Lock()
 	defer s.finalizeMu.Unlock()
-	if s.audioFile == nil {
-		return nil
+	if s.audioFile == nil || len(data)%2 != 0 {
+		return -1, fmt.Errorf("cannot append PCM frame")
 	}
-	if _, err := s.audioFile.Write(data); err != nil {
-		return fmt.Errorf("append audio: %w", err)
+	n, err := s.audioFile.Write(data)
+	if err != nil {
+		return -1, fmt.Errorf("append audio: %w", err)
 	}
-	return nil
+	info, err := s.audioFile.Stat()
+	if err != nil {
+		return -1, fmt.Errorf("stat audio: %w", err)
+	}
+	start := info.Size() - int64(n)
+	if start < 0 || start%2 != 0 || n != len(data) {
+		return -1, fmt.Errorf("invalid audio frame position")
+	}
+	return start / 2, nil
 }
 
 // Messages returns the persisted messages for a session, in order.

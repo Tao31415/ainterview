@@ -137,12 +137,12 @@ func (v *voicePipeline) feed(ctx context.Context, frame []byte) {
 		v.mu.Unlock()
 		return
 	}
-	err := v.store.AppendAudio(pcm)
+	start, err := v.store.AppendAudio(pcm)
 	v.mu.Unlock()
 	if err != nil {
 		log.Printf("transport: persist audio: %v", err)
 	}
-	onset, utterance := v.segmenter.Append(pcm)
+	onset, utterance := v.segmenter.Append(pcm, start)
 	if onset {
 		if v.partial == nil {
 			v.partial = v.acceptInput(FrameAsrResult)
@@ -151,18 +151,19 @@ func (v *voicePipeline) feed(ctx context.Context, frame []byte) {
 			_ = v.writeEnv(v.partial.lifetime, Envelope{Type: FrameBargeIn, Data: SessionRef{SessionID: v.partial.sessionID}})
 		}
 	}
-	if len(utterance) > 0 && v.partial != nil {
+	if len(utterance.PCM) > 0 && v.partial != nil {
 		markBaseline("endpoint")
 		v.transcribe(utterance)
 	}
 }
 
-func (v *voicePipeline) transcribe(utterance []byte) {
+func (v *voicePipeline) transcribe(utterance audio.Utterance) {
 	in := v.partial
 	v.partial = nil
 	go func() {
-		text, err := v.asr.Transcribe(in.lifetime, audio.EncodeWAV(utterance, v.sampleRate))
-		v.resolve(in, text, err)
+		recording := utterance.Recording
+		text, err := v.asr.Transcribe(in.lifetime, audio.EncodeWAV(utterance.PCM, recording.SampleRate))
+		v.resolve(in, text, err, &recording)
 	}()
 }
 
@@ -184,7 +185,7 @@ func (v *voicePipeline) disconnect() {
 	}
 	if v.partial != nil {
 		// No more microphone frames can complete this reservation.
-		v.resolve(v.partial, "", context.Canceled)
+		v.resolve(v.partial, "", context.Canceled, nil)
 	}
 }
 
@@ -194,7 +195,7 @@ func (v *voicePipeline) chat(text string, textOnly bool) bool {
 		return false
 	}
 	in.textOnly = textOnly
-	v.resolve(in, text, nil)
+	v.resolve(in, text, nil, nil)
 	return true
 }
 

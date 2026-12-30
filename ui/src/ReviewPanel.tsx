@@ -1,7 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { AnswerAudio, type AnswerPlayer, type Recording } from "./AnswerAudio";
 
-type Message = { id: number; role: string; text: string };
+export type ReviewMessage = {
+  id: number;
+  role: string;
+  text: string;
+  audio?: Recording;
+};
 type Question = {
   id: string;
   message_id: number;
@@ -51,7 +57,7 @@ function Extract({
   fragment,
   stage,
 }: {
-  message: Message;
+  message: ReviewMessage;
   fragment: boolean;
   stage: (edit: Edit, summary: string) => void;
 }) {
@@ -110,10 +116,16 @@ function Extract({
 }
 
 export function ReviewPanel({
+  player,
   id,
   review,
   messages,
-}: { id: string; review: Review; messages: Message[] }) {
+}: {
+  player: AnswerPlayer;
+  id: string;
+  review: Review;
+  messages: ReviewMessage[];
+}) {
   const client = useQueryClient();
   const [view, setView] = useState<View>("逐题复盘");
   const [draft, setDraft] = useState<{
@@ -190,6 +202,12 @@ export function ReviewPanel({
       </div>
     );
   }
+  function audioFor(m: ReviewMessage, a?: Answer) {
+    if (m.role !== "user" || !a || a.source === "text") return null;
+    if (a.source === "unknown")
+      return <p className="note">旧记录未区分语音和文字，无法定位原声。</p>;
+    return <AnswerAudio mid={m.id} recording={m.audio} player={player} />;
+  }
   function answerRow(a: Answer) {
     const message = messageByID.get(a.message_id);
     if (!message) return null;
@@ -206,6 +224,7 @@ export function ReviewPanel({
               : ""}
         </small>
         <p>{message.text}</p>
+        {audioFor(message, a)}
         {a.state === "pending" && context(message.id)}
         <label>
           回答归属
@@ -284,7 +303,10 @@ export function ReviewPanel({
             key={v}
             type="button"
             aria-pressed={view === v}
-            onClick={() => setView(v)}
+            onClick={() => {
+              if (v !== view) player.stop();
+              setView(v);
+            }}
           >
             {v}
             {v === "待确认" && count > 0 ? ` (${count})` : ""}
@@ -328,6 +350,7 @@ export function ReviewPanel({
                     <button
                       type="button"
                       onClick={() => {
+                        player.stop();
                         setView("完整原文");
                         requestAnimationFrame(() =>
                           document
@@ -373,7 +396,15 @@ export function ReviewPanel({
             ))}
             {unresolved.map(answerRow)}
             {ignored.length > 0 && (
-              <details>
+              <details
+                onToggle={(e) => {
+                  if (
+                    !e.currentTarget.open &&
+                    ignored.some((a) => a.message_id === player.selection?.mid)
+                  )
+                    player.stop();
+                }}
+              >
                 <summary>非回答（{ignored.length}）</summary>
                 {ignored.map(answerRow)}
               </details>
@@ -421,6 +452,7 @@ export function ReviewPanel({
                           : " · 待确认")}
                   </small>
                   <p>{m.text}</p>
+                  {audioFor(m, a)}
                   {m.role === "assistant" && (
                     <Extract message={m} fragment={false} stage={stage} />
                   )}

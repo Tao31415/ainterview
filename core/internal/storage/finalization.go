@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/Tao31415/ainterview/core/internal/audio"
 )
 
 // Total and Pending describe only the inputs outstanding at the first end.
@@ -33,10 +35,11 @@ type Checkpoint struct {
 }
 
 type FinalInput struct {
-	Source  string `json:"source,omitempty"`
-	Ready   bool   `json:"ready"`
-	Text    string `json:"text,omitempty"`
-	Missing string `json:"missing,omitempty"`
+	Recording *audio.Recording `json:"recording,omitempty"`
+	Source    string           `json:"source,omitempty"`
+	Ready     bool             `json:"ready"`
+	Text      string           `json:"text,omitempty"`
+	Missing   string           `json:"missing,omitempty"`
 }
 
 // The checkpoint must survive even when SQLite cannot take the writer lock.
@@ -174,7 +177,8 @@ func (s *Store) CompleteFinalization(info *Finalization, tail []FinalInput, cond
 		if in.Missing != "" {
 			continue
 		}
-		if _, err := insertTurn(tx, s.sessionID, "user", in.Text, in.Source, nil, now); err != nil {
+		turn := Turn{Role: "user", Text: in.Text, Source: in.Source, Recording: in.Recording}
+		if _, err := insertTurn(tx, s.sessionID, turn, now); err != nil {
 			return nil, ScoreState{}, err
 		}
 	}

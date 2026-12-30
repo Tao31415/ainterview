@@ -338,6 +338,38 @@ ui/node_modules/.bin/biome check --config-path=ui scripts/
 node scripts/verify-m1.cjs --review
 ```
 
+### 切片 34 逐段回听
+
+[工单 #36](https://github.com/Tao31415/ainterview/issues/36) 对应用户故事 23–24。定位、段内停顿、收尾和读取规则见 [ADR 0036](adr/0036-answer-audio.md)。本次验收覆盖复盘回听。导出、删除和 M2 真实提速仍待后续验证。
+
+**2026-12-30 本机验收**　真实 Core、Vite 和 Chromium 161.0.8219.4，使用隔离目录、回环模型和合成信号。每条通道各重复 3 场。两段都转录成同一句，录音各含两次 400 毫秒的声音和中间 200 毫秒的停顿。第一段识别挂起时刷新控制页并切换采样率，第二段先返回。另补一条文字。改用 8 kHz 配置重启 Core，再从历史逐段回听。
+
+| 通道 | 第一段，16 kHz | 第二段，24 kHz | 两段实测停顿 |
+| --- | --- | --- | --- |
+| Opus | 440 Hz，1,010 ms | 880 Hz，1,000–1,010 ms | 200 ms |
+| PCM 回退 | 440 Hz，1,000–1,010 ms | 880 Hz，1,000–1,010 ms | 190–200 ms |
+
+AudioWorklet 在浏览器输出路径按 10 毫秒窗口分别检测两种频率。表中时长从首个检出窗口到末个检出窗口，包含中间停顿。各次播放均未检出另一段标记。初版逐个 128 采样点音频块检测时，单一纯音在起声边缘也可能被误认成另一种频率。调整后另在 44.1 kHz 和 48 kHz 下验证 44,208 组纯音边缘样本及两种标记混合的反例。浏览器静音运行，没有使用物理麦克风、扬声器、真人录音或付费服务。
+
+| 场景 | 本机核对内容 |
+| --- | --- |
+| 识别逆序与末句 | 双工通道输入已知 PCM，在判停前结束，按采样点比对返回的 WAV。内部停顿完整，尾静音被排除。收尾时重启，已返回的第二段仍能回听，迟到的第一段没有补写 |
+| 切换与恢复 | 播放中或请求挂起时选择另一段，旧段不再播放。手动停止、关闭详情、切换视图、播放失败后重试、改归待确认、375px 宽度均通过 |
+| 旧记录和文件变化 | 旧场保留文字和总分。文件截短只禁用越界片段，缺失时不能回听。等长范围被替换时读取失败。面试官和文字补充没有播放按钮 |
+| 会话隔离 | 未结束、跨场和非语音读取均被拒绝。改变回答归属、重启和另开一场后，原片段的 WAV 内容不变 |
+
+按[切片 27 的说明](#切片-27-和-m1-验收记录)准备 Playwright，在仓库根目录执行以下命令。原有五组浏览器回归见[切片 32](#切片-32-短句合成与-m2-验收)。
+
+```sh
+(cd core && go test -race -shuffle=on -count=5 ./... && go test -race -tags=baseline -shuffle=on -count=1 ./...)
+(cd core && go test -race -shuffle=on -count=20 -run '^Test(AnswerAudio|Segmenter|ReviewLegacy|TransportFinalization)' ./cmd/core ./internal/audio ./internal/transport)
+(cd core && go vet ./... && go vet -tags=baseline ./... && go build ./... && go build -tags=baseline ./...)
+(cd ui && node_modules/.bin/biome check . && node_modules/.bin/tsc -b && node_modules/.bin/vite build)
+ui/node_modules/.bin/biome check --config-path=ui scripts/
+node scripts/verify-m1.cjs --review
+node scripts/verify-m1.cjs --answer-audio
+```
+
 ## M4　评分报告
 
 - 整场保留总分和维度分。每题按适用维度给分，引用真实回答原句，解释原因并给出下一次能尝试的改进建议。点击依据可定位到 M3 的回答，录音可用时可回听。

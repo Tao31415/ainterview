@@ -110,6 +110,7 @@ func (app *coreApp) routes(store *storage.Store) http.Handler {
 	mux.HandleFunc("/sessions", sessionsHandler(store))
 	mux.HandleFunc("/sessions/", sessionDetailHandler(store))
 	mux.HandleFunc("/sessions/{id}/review", reviewHandler(store, app.conversation.ReviewChanged))
+	mux.HandleFunc("/sessions/{id}/messages/{mid}/audio", answerAudioHandler(store))
 	mux.HandleFunc("/ws", app.handleWS)
 
 	return mux
@@ -371,9 +372,10 @@ type sessionSummaryResponse struct {
 }
 
 type sessionMessageResponse struct {
-	ID   int64  `json:"id"`
-	Role string `json:"role"`
-	Text string `json:"text"`
+	Audio *storage.AnswerAudio `json:"audio,omitempty"`
+	ID    int64                `json:"id"`
+	Role  string               `json:"role"`
+	Text  string               `json:"text"`
 }
 
 type sessionDetailResponse struct {
@@ -442,9 +444,17 @@ func sessionDetailHandler(store *storage.Store) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		var recordings map[int64]*storage.AnswerAudio
+		if review != nil {
+			// An unavailable recording must never hide the transcript or score.
+			recordings, err = store.AnswerRecordings(id)
+			if err != nil {
+				log.Print("core: cannot read answer recording index")
+			}
+		}
 		messages := make([]sessionMessageResponse, 0, len(msgs))
 		for _, m := range msgs {
-			messages = append(messages, sessionMessageResponse{ID: m.ID, Role: m.Role, Text: m.Content})
+			messages = append(messages, sessionMessageResponse{ID: m.ID, Audio: recordings[m.ID], Role: m.Role, Text: m.Content})
 		}
 		var score *scoreResponse
 		state, sc, err := store.SessionScore(id)

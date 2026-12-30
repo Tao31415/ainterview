@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Tao31415/ainterview/core/internal/interview"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Tao31415/ainterview/core/internal/audio"
+	"github.com/Tao31415/ainterview/core/internal/interview"
 )
 
 var (
@@ -66,8 +68,16 @@ type ReviewEdit struct {
 	interview.Span
 }
 
-func insertTurn(tx *sql.Tx, id, role, text, source string, spans []interview.Span, now int64) (int64, error) {
-	result, err := tx.Exec("INSERT INTO messages (session_id,role,content,created_at) VALUES (?,?,?,?)", id, role, text, now)
+// Turn keeps immutable source information with its message in one transaction.
+// Only interviewer turns carry question spans, only voice turns a recording.
+type Turn struct {
+	Role, Text, Source string
+	Spans              []interview.Span
+	Recording          *audio.Recording
+}
+
+func insertTurn(tx *sql.Tx, id string, turn Turn, now int64) (int64, error) {
+	result, err := tx.Exec("INSERT INTO messages (session_id,role,content,created_at) VALUES (?,?,?,?)", id, turn.Role, turn.Text, now)
 	if err != nil {
 		return 0, err
 	}
@@ -75,21 +85,24 @@ func insertTurn(tx *sql.Tx, id, role, text, source string, spans []interview.Spa
 	if err != nil {
 		return 0, err
 	}
-	raw, err := json.Marshal(spans)
+	raw, err := json.Marshal(turn.Spans)
 	if err != nil {
 		return 0, err
 	}
-	_, err = tx.Exec("INSERT INTO review_sources(message_id,source,spans) VALUES (?,?,?)", mid, source, string(raw))
+	_, err = tx.Exec("INSERT INTO review_sources(message_id,source,spans) VALUES (?,?,?)", mid, turn.Source, string(raw))
+	if err == nil && turn.Role == "user" && turn.Source == "voice" && turn.Recording != nil {
+		err = saveRecording(tx, mid, turn.Recording)
+	}
 	return mid, err
 }
 
-func (s *Store) SaveTurn(id, role, text, source string, spans []interview.Span, parent int64) (int64, error) {
+func (s *Store) SaveTurn(id string, turn Turn, parent int64) (int64, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	mid, err := insertTurn(tx, id, role, text, source, spans, time.Now().UnixMilli())
+	mid, err := insertTurn(tx, id, turn, time.Now().UnixMilli())
 	if err != nil {
 		return 0, err
 	}

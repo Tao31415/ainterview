@@ -786,6 +786,12 @@ export default function App() {
             </div>
           </section>
           <ScorePanel
+            audioBusy={
+              micOn ||
+              occupied ||
+              opening?.audio === "pending" ||
+              (!!reply && ["sending", "sent", "waiting"].includes(reply.result))
+            }
             endedId={endedId}
             connected={connected}
             send={send}
