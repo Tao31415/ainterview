@@ -798,3 +798,59 @@ button.danger:enabled {
 button.danger:enabled:hover {
   background: #842d1d;
 }
+
+.question-feedback h4 {
+  margin: 16px 0 6px;
+}
+.question-feedback article {
+  margin: 10px 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: white;
+  border: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.question-feedback small,
+.dimension-feedback p > span,
+.review .citation-source {
+  color: var(--brand);
+  font-weight: 600;
+}
+.dimension-feedback {
+  border-top: 1px solid var(--border);
+  margin-top: 12px;
+  padding-top: 10px;
+}
+.dimension-feedback p > span {
+  margin-right: 8px;
+  font-size: 0.86rem;
+}
+.question-feedback p,
+.evidence-link {
+  white-space: pre-wrap;
+  line-height: 1.55;
+}
+.question-feedback .score-row {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.evidence-link {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: #eef7f5;
+  border-left: 3px solid var(--brand);
+  padding: 8px 10px;
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+.evidence-link small {
+  display: block;
+  margin-top: 4px;
+}
+.review mark {
+  background: #ffe6a1;
+  color: #382c0d;
+  outline-offset: 2px;
+  scroll-margin-block: 30vh;
+}

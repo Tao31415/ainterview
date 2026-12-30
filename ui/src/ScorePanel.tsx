@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAnswerPlayback } from "./AnswerAudio";
 import { FinalizationNotice } from "./FinalizationNotice";
+import type { Citation } from "./QuestionFeedback";
 import { type Review, type ReviewMessage, ReviewPanel } from "./ReviewPanel";
 import { type ScoreReport, ScoreReports } from "./ScoreReports";
 import {
@@ -137,6 +138,11 @@ export function ScorePanel({
   const [selectedId, setSelectedId] = useState(storedSelection);
   const id = selectedId || endedId;
   const player = useAnswerPlayback(id, audioBusy);
+  const locator = useRef<(target?: Citation) => void>(null);
+  const locate = useCallback(
+    (target?: Citation) => locator.current?.(target),
+    [],
+  );
   function select(id: string) {
     player.stop();
     setNotice("");
@@ -306,6 +312,8 @@ export function ScorePanel({
             <ScoreReports
               key={`reports-${id}`}
               reports={current.reports}
+              reviewVersion={current.review?.version}
+              locate={current.review ? locate : undefined}
               messages={current.messages}
               previous={current.score_status !== "success"}
             />
@@ -328,7 +336,7 @@ export function ScorePanel({
                 </button>
                 <span className="hint">
                   {failed
-                    ? "沿用本次评分的模型和维度"
+                    ? "沿用失败时的模型、维度和发言归属。之后标为非回答的发言也可能再次发送。"
                     : current.practice_config
                       ? "使用当前模型和本场开场维度，成功后新增一版报告"
                       : "使用当前模型和首版配置中的维度，成功后新增一版报告"}
@@ -355,6 +363,7 @@ export function ScorePanel({
               )}
             {current.review ? (
               <ReviewPanel
+                locator={locator}
                 key={id}
                 recordingDeleted={!!current.recording_deleted}
                 player={player}

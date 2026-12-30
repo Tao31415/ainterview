@@ -40,7 +40,7 @@ function Preview({ data }: { data: Manifest }) {
         <>
           <h4>全部评分报告 · 共 {data.reports.length} 版</h4>
           <p className="note">
-            包含各版评分模型名称、权重和评分标准，请核对后再分享。
+            包含各版评分模型名称、权重、评分标准和可导出的逐题评价，请核对后再分享。
           </p>
           {data.reports.map((report, i) => (
             <section key={report.version} className="score-reports">

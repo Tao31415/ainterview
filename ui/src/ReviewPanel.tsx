@@ -1,6 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import {
+  type Ref,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { AnswerAudio, type AnswerPlayer, type Recording } from "./AnswerAudio";
+import type { Citation } from "./QuestionFeedback";
 import { SessionExport } from "./SessionExport";
 
 export type ReviewMessage = {
@@ -117,12 +124,14 @@ function Extract({
 }
 
 export function ReviewPanel({
+  locator,
   recordingDeleted,
   player,
   id,
   review,
   messages,
 }: {
+  locator: Ref<(target?: Citation) => void>;
   recordingDeleted: boolean;
   player: AnswerPlayer;
   id: string;
@@ -151,6 +160,44 @@ export function ReviewPanel({
     review.fragments.map((f) => [f.message_id, f.text]),
   );
   const answerByID = new Map(review.answers.map((a) => [a.message_id, a]));
+  const [citation, setCitation] = useState<Citation>();
+  const highlight = useRef<HTMLElement>(null);
+  useImperativeHandle(locator, () => (target) => {
+    if (target) {
+      player.stop();
+      const same = answerByID.get(target.mid)?.question_id === target.question;
+      setView(same ? "逐题复盘" : "完整原文");
+    } else if (citation) {
+      player.stop(citation.mid);
+    }
+    setCitation(target);
+  });
+  useLayoutEffect(() => {
+    if (!citation) return;
+    highlight.current?.focus({ preventScroll: true });
+    highlight.current?.scrollIntoView({ block: "center" });
+  }, [citation]);
+  function original(m: ReviewMessage) {
+    if (citation?.mid !== m.id || m.role !== "user") return <p>{m.text}</p>;
+    const at = m.text.indexOf(citation.quote);
+    if (at === -1) return <p>{m.text}</p>;
+    return (
+      <>
+        <small className="citation-source">
+          第 {citation.version} 版依据 · 发言 {m.id}
+          {answerByID.get(m.id)?.question_id !== citation.question &&
+            " · 归属已变更，显示原发言"}
+        </small>
+        <p>
+          {m.text.slice(0, at)}
+          <mark ref={highlight} tabIndex={-1}>
+            {citation.quote}
+          </mark>
+          {m.text.slice(at + citation.quote.length)}
+        </p>
+      </>
+    );
+  }
   function stage(edit: Edit, summary: string) {
     setSaved(false);
     setError("");
@@ -226,7 +273,7 @@ export function ReviewPanel({
               ? " · 非回答"
               : ""}
         </small>
-        <p>{message.text}</p>
+        {original(message)}
         {audioFor(message, a)}
         {a.state === "pending" && context(message.id)}
         <label>
@@ -317,6 +364,7 @@ export function ReviewPanel({
             aria-pressed={view === v}
             onClick={() => {
               if (v !== view) player.stop();
+              setCitation(undefined);
               setView(v);
             }}
           >
@@ -363,6 +411,7 @@ export function ReviewPanel({
                       type="button"
                       onClick={() => {
                         player.stop();
+                        setCitation(undefined);
                         setView("完整原文");
                         requestAnimationFrame(() =>
                           document
@@ -463,7 +512,7 @@ export function ReviewPanel({
                           ? " · 非回答"
                           : " · 待确认")}
                   </small>
-                  <p>{m.text}</p>
+                  {original(m)}
                   {audioFor(m, a)}
                   {m.role === "assistant" && (
                     <Extract message={m} fragment={false} stage={stage} />
