@@ -29,8 +29,8 @@ func TestStorePersistsMessagesAndAudio(t *testing.T) {
 	if err := s.SaveMessage("user", "hello"); err != nil {
 		t.Fatalf("SaveMessage: %v", err)
 	}
-	if err := s.AppendAudio([]byte{1, 2, 3, 4}); err != nil {
-		t.Fatalf("AppendAudio: %v", err)
+	if start, err := s.AppendAudio([]byte{1, 2, 3, 4}); err != nil || start != 0 {
+		t.Fatalf("AppendAudio: start=%d err=%v", start, err)
 	}
 	if err := s.SaveMessage("assistant", "hi there"); err != nil {
 		t.Fatalf("SaveMessage: %v", err)
@@ -187,8 +187,8 @@ func TestStoreResumesOpenSessionAfterRestart(t *testing.T) {
 	if err := first.SaveMessage("user", "hello"); err != nil {
 		t.Fatalf("SaveMessage: %v", err)
 	}
-	if err := first.AppendAudio([]byte{1, 2}); err != nil {
-		t.Fatalf("AppendAudio: %v", err)
+	if start, err := first.AppendAudio([]byte{1, 2}); err != nil || start != 0 {
+		t.Fatalf("AppendAudio: start=%d err=%v", start, err)
 	}
 	if err := first.Close(); err != nil {
 		t.Fatalf("Close first: %v", err)
@@ -205,8 +205,8 @@ func TestStoreResumesOpenSessionAfterRestart(t *testing.T) {
 	if err != nil || len(msgs) != 1 || msgs[0].Content != "hello" {
 		t.Fatalf("expected persisted message after resume, got %+v err=%v", msgs, err)
 	}
-	if err := second.AppendAudio([]byte{3, 4}); err != nil {
-		t.Fatalf("AppendAudio after resume: %v", err)
+	if start, err := second.AppendAudio([]byte{3, 4}); err != nil || start != 1 {
+		t.Fatalf("AppendAudio after resume: start=%d err=%v", start, err)
 	}
 	if err := second.Close(); err != nil {
 		t.Fatalf("Close second: %v", err)

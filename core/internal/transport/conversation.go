@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Tao31415/ainterview/core/internal/audio"
 	"github.com/Tao31415/ainterview/core/internal/interview"
 	"github.com/Tao31415/ainterview/core/internal/session"
 	"github.com/Tao31415/ainterview/core/internal/storage"
@@ -175,11 +176,11 @@ func (c *Conversation) commit(ctx context.Context, in *input, role, text string,
 	if id == "" || id != c.store.SessionID() {
 		return session.Context{}, context.Canceled
 	}
-	source := in.origin
+	turn := storage.Turn{Role: role, Text: text, Source: in.origin, Recording: in.recording}
 	if role == "assistant" {
-		source = "interviewer"
+		turn = storage.Turn{Role: role, Text: text, Source: "interviewer", Spans: spans}
 	}
-	mid, err := c.store.SaveTurn(id, role, text, source, spans, in.mid)
+	mid, err := c.store.SaveTurn(id, turn, in.mid)
 	if err != nil {
 		return session.Context{}, err
 	}
@@ -198,6 +199,7 @@ func (c *Conversation) commit(ctx context.Context, in *input, role, text string,
 // ASR may run in parallel. Only publishing the user's words waits for the
 // previous input, never for the previous LLM or audio stream.
 type input struct {
+	recording   *audio.Recording
 	mid         int64
 	origin      string
 	sessionID   string
@@ -250,7 +252,7 @@ func (c *Conversation) accept(v *voicePipeline, kind FrameType) *input {
 
 // resolve records results as they arrive, but publishes only the ready prefix.
 // At end the remaining tail belongs to finalization, even after a reconnect.
-func (c *Conversation) resolve(in *input, text string, err error) {
+func (c *Conversation) resolve(in *input, text string, err error, recording *audio.Recording) {
 	received := time.Now()
 	c.transitions.Lock()
 	defer c.transitions.Unlock()
@@ -262,6 +264,7 @@ func (c *Conversation) resolve(in *input, text string, err error) {
 		return
 	}
 	in.text, in.err, in.ready = text, err, true
+	in.recording = recording
 	if err == context.Canceled {
 		in.missing = "disconnected"
 	} else if err != nil {

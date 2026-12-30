@@ -123,7 +123,8 @@ func (s *Store) persistOpening(id string, o Opening, publish bool, spans []inter
 	}
 	defer tx.Rollback()
 	if publish {
-		if _, err := insertTurn(tx, id, "assistant", o.Question, "opening", spans, time.Now().UnixMilli()); err != nil {
+		turn := Turn{Role: "assistant", Text: o.Question, Source: "opening", Spans: spans}
+		if _, err := insertTurn(tx, id, turn, time.Now().UnixMilli()); err != nil {
 			return err
 		}
 	}

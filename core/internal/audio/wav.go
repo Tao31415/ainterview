@@ -6,14 +6,18 @@ import "encoding/binary"
 // transcription endpoints accept WAV but not bare PCM, so uplink PCM is
 // wrapped before transcription (ADR 0016).
 func EncodeWAV(pcm []byte, sampleRate int) []byte {
+	return append(WAVHeader(uint32(len(pcm)), sampleRate), pcm...)
+}
+
+// WAVHeader can also prefix a bounded stream of samples from disk.
+func WAVHeader(dataLen uint32, sampleRate int) []byte {
 	if sampleRate <= 0 {
 		sampleRate = 16000
 	}
-	dataLen := len(pcm)
-	buf := make([]byte, 44+dataLen)
+	buf := make([]byte, 44)
 
 	copy(buf[0:4], "RIFF")
-	binary.LittleEndian.PutUint32(buf[4:8], uint32(36+dataLen))
+	binary.LittleEndian.PutUint32(buf[4:8], 36+dataLen)
 	copy(buf[8:12], "WAVE")
 
 	copy(buf[12:16], "fmt ")
@@ -26,7 +30,6 @@ func EncodeWAV(pcm []byte, sampleRate int) []byte {
 	binary.LittleEndian.PutUint16(buf[34:36], 16)                   // bits per sample
 
 	copy(buf[36:40], "data")
-	binary.LittleEndian.PutUint32(buf[40:44], uint32(dataLen))
-	copy(buf[44:], pcm)
+	binary.LittleEndian.PutUint32(buf[40:44], dataLen)
 	return buf
 }

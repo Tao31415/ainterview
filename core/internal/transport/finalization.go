@@ -90,7 +90,7 @@ func (f *finalization) advance() {
 	info := f.progress()
 	tail := make([]storage.FinalInput, len(f.pending))
 	for i, in := range f.pending {
-		tail[i] = storage.FinalInput{Source: in.origin, Ready: in.ready, Text: in.text, Missing: in.missing}
+		tail[i] = storage.FinalInput{Source: in.origin, Recording: in.recording, Ready: in.ready, Text: in.text, Missing: in.missing}
 	}
 	// Persist each completed slot before announcing progress. A fresh Core
 	// can recover the resolved suffix without re-submitting provider calls.
@@ -168,7 +168,7 @@ func (s *Server) resumeFinalization() {
 		if !saved.Ready {
 			saved.Missing = "restart"
 		}
-		s.pending = append(s.pending, &input{origin: saved.Source, ready: true, text: saved.Text, missing: saved.Missing})
+		s.pending = append(s.pending, &input{origin: saved.Source, recording: saved.Recording, ready: true, text: saved.Text, missing: saved.Missing})
 	}
 	f.advance()
 }
