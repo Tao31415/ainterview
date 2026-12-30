@@ -40,6 +40,8 @@ type DimensionScore struct {
 
 // Score is the persisted scoring result for a session.
 type Score struct {
+	Version    int
+	Basis      ReportBasis
 	SessionID  string
 	Overall    float64
 	Dimensions []DimensionScore
@@ -174,6 +176,9 @@ CREATE TABLE IF NOT EXISTS dimension_scores (
 				return fmt.Errorf("add session column %s: %w", name, err)
 			}
 		}
+	}
+	if err := s.migrateReports(); err != nil {
+		return fmt.Errorf("migrate score reports: %w", err)
 	}
 	// A new process cannot finish an old provider call. Do not bill it again.
 	if _, err := s.db.Exec("UPDATE scoring_jobs SET status=?, failure=? WHERE status=?", ScoreFailed, "Core 重启中断了评分，请重试。", ScoreRunning); err != nil {
@@ -460,79 +465,6 @@ func (s *Store) SaveScore(score Score) error {
 		return err
 	}
 	return tx.Commit()
-}
-
-func saveScore(tx *sql.Tx, score Score) error {
-	var exists int
-	if err := tx.QueryRow("SELECT 1 FROM sessions WHERE id=?", score.SessionID).Scan(&exists); err != nil {
-		return err
-	}
-	if score.CreatedAt.IsZero() {
-		score.CreatedAt = time.Now()
-	}
-	if _, err := tx.Exec(
-		`DELETE FROM dimension_scores WHERE session_id = ?`,
-		score.SessionID,
-	); err != nil {
-		return fmt.Errorf("clear old dimension scores: %w", err)
-	}
-	if _, err := tx.Exec(
-		`DELETE FROM scores WHERE session_id = ?`,
-		score.SessionID,
-	); err != nil {
-		return fmt.Errorf("clear old score: %w", err)
-	}
-
-	if _, err := tx.Exec(
-		`INSERT INTO scores (session_id, overall, created_at) VALUES (?, ?, ?)`,
-		score.SessionID, score.Overall, score.CreatedAt.UnixMilli(),
-	); err != nil {
-		return fmt.Errorf("save score: %w", err)
-	}
-	for _, d := range score.Dimensions {
-		if _, err := tx.Exec(
-			`INSERT INTO dimension_scores (session_id, name, score) VALUES (?, ?, ?)`,
-			score.SessionID, d.Name, d.Score,
-		); err != nil {
-			return fmt.Errorf("save dimension score: %w", err)
-		}
-	}
-	return nil
-}
-
-// readScore reads both the total and its dimensions from the same snapshot.
-func readScore(tx *sql.Tx, sessionID string) (Score, error) {
-	var sc Score
-	var created int64
-	err := tx.QueryRow(
-		`SELECT overall, created_at FROM scores WHERE session_id = ? ORDER BY id DESC LIMIT 1`,
-		sessionID,
-	).Scan(&sc.Overall, &created)
-	if err == sql.ErrNoRows {
-		return Score{}, nil
-	}
-	if err != nil {
-		return Score{}, fmt.Errorf("query score: %w", err)
-	}
-	sc.SessionID = sessionID
-	sc.CreatedAt = time.UnixMilli(created)
-
-	rows, err := tx.Query(
-		`SELECT name, score FROM dimension_scores WHERE session_id = ? ORDER BY id`,
-		sessionID,
-	)
-	if err != nil {
-		return Score{}, fmt.Errorf("query dimension scores: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var d DimensionScore
-		if err := rows.Scan(&d.Name, &d.Score); err != nil {
-			return Score{}, err
-		}
-		sc.Dimensions = append(sc.Dimensions, d)
-	}
-	return sc, rows.Err()
 }
 
 // LatestScore returns the most recently saved score across all sessions, or a

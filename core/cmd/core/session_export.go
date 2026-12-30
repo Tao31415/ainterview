@@ -19,19 +19,20 @@ import (
 	"github.com/Tao31415/ainterview/core/internal/storage"
 )
 
-// Only this projection leaves Core. In particular there is no configuration,
+// Only this projection leaves Core. In particular there is no unrelated configuration,
 // prompt, provider error, raw recording or path in the manifest.
 type exportManifest struct {
-	SessionID string         `json:"session_id"`
-	StartedAt int64          `json:"started_at"`
-	EndedAt   int64          `json:"ended_at"`
-	Questions int            `json:"question_count"`
-	Answers   int            `json:"answer_count"`
-	Clips     int            `json:"clip_count"`
-	Groups    []exportGroup  `json:"groups"`
-	Unmarked  []string       `json:"unmarked,omitempty"`
-	Score     *scoreResponse `json:"score"`
-	Notices   []string       `json:"notices"`
+	Reports   []reportResponse `json:"reports"`
+	SessionID string           `json:"session_id"`
+	StartedAt int64            `json:"started_at"`
+	EndedAt   int64            `json:"ended_at"`
+	Questions int              `json:"question_count"`
+	Answers   int              `json:"answer_count"`
+	Clips     int              `json:"clip_count"`
+	Groups    []exportGroup    `json:"groups"`
+	Unmarked  []string         `json:"unmarked,omitempty"`
+	Score     *scoreResponse   `json:"score"`
+	Notices   []string         `json:"notices"`
 }
 
 type exportGroup struct {
@@ -55,13 +56,10 @@ func newExport(ctx context.Context, m *storage.SessionMaterials) (*exportManifes
 		Groups: []exportGroup{}, Notices: []string{},
 	}
 	notice := func(s string) { out.Notices = append(out.Notices, s) }
-	if m.Score.SessionID == m.ID {
-		sc := toScoreResponse(m.Score)
-		out.Score = &sc
-	} else {
+	out.Score, out.Reports = reportResponses(m.Reports)
+	if out.Score == nil {
 		notice("暂无可用评分。")
-	}
-	if out.Score != nil {
+	} else {
 		switch m.ScoreStatus {
 		case storage.ScoreFailed:
 			notice("本次评分失败，保留上次有效成绩。")
@@ -113,6 +111,7 @@ func newExport(ctx context.Context, m *storage.SessionMaterials) (*exportManifes
 			}
 		}
 	}
+	included := make(map[int64]bool)
 	pending, ignored := -1, 0
 	for _, a := range m.Review.Answers {
 		if err := ctx.Err(); err != nil {
@@ -134,12 +133,27 @@ func newExport(ctx context.Context, m *storage.SessionMaterials) (*exportManifes
 			}
 			i = pending
 		}
+		included[a.MessageID] = true
 		answer := describeAnswer(m, a, text)
 		if answer.File != "" {
 			out.Clips++
 		}
 		out.Groups[i].Answers = append(out.Groups[i].Answers, answer)
 		out.Answers++
+	}
+	// Do not reference excluded answers, even if they were sent to the
+	// evaluator before a later review edit. Keep unknown distinct from empty.
+	for i, r := range out.Reports {
+		if r.AnswerMessageIDs == nil {
+			continue
+		}
+		ids := make([]int64, 0, len(r.AnswerMessageIDs))
+		for _, id := range r.AnswerMessageIDs {
+			if included[id] {
+				ids = append(ids, id)
+			}
+		}
+		out.Reports[i].AnswerMessageIDs = ids
 	}
 	if ignored != 0 {
 		notice(fmt.Sprintf("已排除 %d 段标为非回答的发言及原声。", ignored))

@@ -99,7 +99,7 @@ func TestStoreSaveAndReadScore(t *testing.T) {
 	}
 }
 
-func TestStoreScoreRerunReplacesLatest(t *testing.T) {
+func TestStoreScoreRerunKeepsBothReports(t *testing.T) {
 	s := newTestStore(t)
 	id, err := s.StartSession()
 	if err != nil {
@@ -135,6 +135,11 @@ func TestStoreScoreRerunReplacesLatest(t *testing.T) {
 	}
 	if len(got.Dimensions) != 2 || got.Dimensions[0].Score != 92 || got.Dimensions[1].Score != 88 {
 		t.Fatalf("expected only latest dimensions, got %+v", got.Dimensions)
+	}
+
+	_, reports, err := s.SessionReports(id)
+	if err != nil || len(reports) != 2 || reports[0].Version != 2 || reports[0].Overall != 90 || reports[1].Version != 1 || reports[1].Overall != 70 || len(reports[1].Dimensions) != 2 || reports[1].Dimensions[1].Score != 70 {
+		t.Fatal("rerun did not keep both versions")
 	}
 
 	latest, err := s.LatestScore()

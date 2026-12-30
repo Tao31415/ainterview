@@ -136,6 +136,11 @@ func (p *Providers) ScoringRoute() (modelName, endpoint string) {
 	}
 	cfg := p.config.LLM
 	route := normalizeProviderName(cfg.Provider) + "\x00" + strings.TrimRight(cfg.BaseURL, "/")
+	// The native Messages adapter trims the configured name before
+	// sending it. Record the same identifier in retries and reports.
+	if normalizeProviderName(cfg.Provider) == "anthropic" {
+		cfg.Model = strings.TrimSpace(cfg.Model)
+	}
 	return cfg.Model, fmt.Sprintf("%x", sha256.Sum256([]byte(route)))
 }
 

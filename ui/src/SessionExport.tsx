@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
+import { ReportBody, type ScoreReport } from "./ScoreReports";
+
 type Answer = {
   message_id: number;
   text: string;
@@ -18,11 +20,7 @@ type Manifest = {
   groups: { label: string; text: string; answers: Answer[] }[];
   unmarked?: string[];
   notices: string[];
-  score: {
-    overall: number;
-    created_at: number;
-    dimensions: { name: string; score: number }[];
-  } | null;
+  reports: ScoreReport[];
 };
 
 function Preview({ data }: { data: Manifest }) {
@@ -38,18 +36,21 @@ function Preview({ data }: { data: Manifest }) {
         {data.question_count} 题 · {data.answer_count} 段发言 ·{" "}
         {data.clip_count} 段原声
       </p>
-      {data.score && (
-        <div className="export-score">
-          <strong>总分 {data.score.overall}</strong>
-          {data.score.dimensions.map((d) => (
-            <span key={d.name}>
-              {d.name} {d.score}
-            </span>
+      {data.reports.length > 0 && (
+        <>
+          <h4>全部评分报告 · 共 {data.reports.length} 版</h4>
+          <p className="note">
+            包含各版评分模型名称、权重和评分标准，请核对后再分享。
+          </p>
+          {data.reports.map((report, i) => (
+            <section key={report.version} className="score-reports">
+              <strong>
+                第 {report.version} 版{i === 0 && " · 最新成功"}
+              </strong>
+              <ReportBody report={report} />
+            </section>
           ))}
-          <span className="note">
-            评分于 {new Date(data.score.created_at).toLocaleString()}
-          </span>
-        </div>
+        </>
       )}
       {data.notices.map((text) => (
         <p key={text} className="export-notice">

@@ -75,3 +75,13 @@ func TestNewProvidersErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestScoringRouteUsesSubmittedModel(t *testing.T) {
+	p, err := NewProviders(&config.Config{LLM: config.LLMConfig{Provider: "anthropic", Model: "  local-evaluator "}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name, _ := p.ScoringRoute(); name != "local-evaluator" || name != p.LLM.(*AnthropicClient).model {
+		t.Fatal("report model differs from request model")
+	}
+}

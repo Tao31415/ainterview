@@ -56,9 +56,13 @@ func validScore(n *float64) bool {
 func (s *Scorer) Score(ctx context.Context, sessionID string, messages []storage.Message) (storage.Score, error) {
 	system := s.buildSystemPrompt()
 
+	answerIDs := make([]int64, 0)
 	history := make([]model.Message, 0, len(messages))
 	for _, m := range messages {
 		if strings.TrimSpace(m.Content) != "" {
+			if m.Role == "user" {
+				answerIDs = append(answerIDs, m.ID)
+			}
 			history = append(history, model.Message{Role: m.Role, Content: m.Content})
 		}
 	}
@@ -86,7 +90,7 @@ func (s *Scorer) Score(ctx context.Context, sessionID string, messages []storage
 		}
 		values[d.Name] = *d.Score
 	}
-	score := storage.Score{SessionID: sessionID, Overall: *parsed.Overall}
+	score := storage.Score{Basis: storage.ReportBasis{AnswerMessageIDs: answerIDs}, SessionID: sessionID, Overall: *parsed.Overall}
 	for _, d := range s.rubric {
 		value, ok := values[d.Name]
 		if !ok {

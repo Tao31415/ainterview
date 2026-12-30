@@ -438,6 +438,36 @@ node scripts/verify-m1.cjs --deletion
 
 **阶段验收**　在 A、B 两场结束后修改评分标准，对 A 重跑。A 的新旧报告都可读，B 不变。逐项核对引用确实出自该场该题的回答。无依据、越界分数或虚构引文不能作为有效结论，缺失材料必须可辨认。
 
+### 切片 37 评分报告版本与旧成绩
+
+[工单 #39](https://github.com/Tao31415/ainterview/issues/39) 对应用户故事 29–30，接续 [M3 删除与整体验收 #65](https://github.com/Tao31415/ainterview/pull/65) 合入 `main` 的 `3d31d48`。[ADR 0039](adr/0039-score-report-history.md) 说明旧库升级、场内编号、送评发言和导出范围。
+
+**2026-12-30 本机验收**　使用临时 SQLite 数据库、真实 Core、Vite、Chromium 161.0.8219.4 和回环模型。Opus 与 PCM 回退通道分别从含首版成绩的数据库启动。报告专项使用文字作答，原有 M3 场景继续使用合成音频。
+
+| 核对项 | 观察结果 |
+| --- | --- |
+| 旧成绩与缺项 | 旧场总分 0、维度分 36 可查。权重、标准、模型、送评发言和引用原句未知。没有套用新配置。切换场次、重启、删除另一场后旧场仍只有一版 |
+| 自动评分与重新评分 | 两段回答得到第 1 版，总分 81、维度分 74。编辑练习配置并更换模型后从最近一场重新评分，第 2 版总分 92、维度分 98。两次收到的送评材料相同，均保留开场标准和权重 0，模型名称分别为 `original` 和 `revised` |
+| 失败与选择 | 查看第 1 版时再次提交，模拟返回 120 分。列表提示失败并保留 92 分，选中版本不变。重启后两版和送评发言仍可查。375 像素宽度下版本选择、预览和离线页无横向溢出 |
+| 导出与删除 | 选中第 1 版时导出仍包含两版，断网页面可按发言编号核对原文。只删录音后再次下载，两版不变。删除整场后重启，历史只剩原来的旧场 |
+
+**首版真实升级**　另在临时目录用首版 `3ee3a9e` 的 `Store` 写入同场 61、72 分。升级前 SQLite 仅剩 72 分，维度 `legacy` 为 73 分。用新版 Core 打开，旧成绩为第 1 版，模型和标准未知。从双工通道请求对最近一场重新评分，重启后 HTTP 详情与 ZIP 均有两版。第 2 版总分 95，维度 `new` 为 87 分。没有补造首版已覆盖的 61 分。SQLite 完整性检查返回 `ok`，外键检查无异常。
+
+Core 另用不同维度和权重核对模型返回的逆序维度、跨重启重试、重复请求、相同分数独立成版、缺项与零值、迁移和维度分写入失败回滚。复盘改为非回答不改写原报告，导出包不含该段原文和编号链接。新增版本后原导出确认失效。整场删除后核对数据库无残留版本或维度分。
+
+按[切片 27](#切片-27-和-m1-验收记录)准备 Playwright，报告专项另需系统命令 `sqlite3` 和 `unzip`。在仓库根目录执行以下命令。原有九组双通道浏览器回归见[切片 36](#切片-36-删除本机资料与-m3-验收)和[切片 32](#切片-32-短句合成与-m2-验收)。
+
+```sh
+(cd core && go test -race -shuffle=on -count=5 ./... && go test -race -shuffle=on -count=1 -tags=baseline ./...)
+(cd core && go test -race -shuffle=on -count=20 -run '^Test(Score|StoreScore|ScoringRoute|TransportScore|TransportScoring|TransportOverlappingScores|SessionExport|SessionDeletion|AnswerAudio|Segmenter|ReviewLegacy|TransportFinalization)' ./cmd/core ./internal/audio ./internal/model ./internal/storage ./internal/transport)
+(cd core && go vet ./... && go vet -tags=baseline ./... && go build ./... && go build -tags=baseline ./...)
+(cd ui && node_modules/.bin/biome check . && node_modules/.bin/tsc -b && node_modules/.bin/vite build)
+ui/node_modules/.bin/biome check --config-path=ui scripts/
+node scripts/verify-m1.cjs --reports
+```
+
+当前仅接入评分版本和既有的最近一场重评入口。逐题引文、表达分析、指定历史会话按新标准重跑和 M4 整体验收分别由切片 38–40 接续。未使用真人录音、物理设备或付费服务。[#34](https://github.com/Tao31415/ainterview/issues/34) 的真实提速仍待测。
+
 ## M5　同题重练
 
 从原报告选中一道题或一次追问，使用原问题和原评分维度开启独立会话。重练保留自己的回答和报告，练习者可以并列回听两次回答，查看同一维度的依据、分差和改进建议。

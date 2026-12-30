@@ -40,27 +40,40 @@ func HasAnswer(messages []Message) bool {
 	return false
 }
 
-// Read the current attempt and the latest valid result at the same instant.
+// SessionReports returns newest first, independently of the last attempt's status.
+func (s *Store) SessionReports(id string) (ScoreState, []Score, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return ScoreState{}, nil, err
+	}
+	defer tx.Rollback()
+	return s.sessionReports(tx, id, false)
+}
+
+func (s *Store) sessionReports(tx *sql.Tx, id string, latestOnly bool) (ScoreState, []Score, error) {
+	var state ScoreState
+	err := tx.QueryRow("SELECT status, attempt, failure FROM scoring_jobs WHERE session_id=?", id).Scan(&state.Status, &state.Attempt, &state.Error)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return ScoreState{}, nil, err
+	}
+	reports, err := readReports(tx, id, latestOnly)
+	if state.Status == "" && len(reports) > 0 {
+		state.Status = ScoreSuccess
+	}
+	return s.visibleState(id, state), reports, err
+}
+
 func (s *Store) SessionScore(id string) (ScoreState, Score, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return ScoreState{}, Score{}, err
 	}
 	defer tx.Rollback()
-	return s.sessionScore(tx, id)
-}
-
-func (s *Store) sessionScore(tx *sql.Tx, id string) (ScoreState, Score, error) {
-	var state ScoreState
-	err := tx.QueryRow("SELECT status, attempt, failure FROM scoring_jobs WHERE session_id=?", id).Scan(&state.Status, &state.Attempt, &state.Error)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return ScoreState{}, Score{}, err
+	state, reports, err := s.sessionReports(tx, id, true)
+	if len(reports) == 0 {
+		return state, Score{}, err
 	}
-	score, err := readScore(tx, id)
-	if state.Status == "" && score.SessionID != "" {
-		state.Status = ScoreSuccess
-	}
-	return s.visibleState(id, state), score, err
+	return state, reports[0], err
 }
 
 func (s *Store) Score(id string) (Score, error) {
@@ -107,18 +120,20 @@ func (s *Store) commitScoring(id string, attempt int, score Score, failure strin
 		}
 		status = ScoreSuccess
 	}
-	result, err := tx.Exec("UPDATE scoring_jobs SET status=?, failure=? WHERE session_id=? AND status=? AND attempt=?", status, failure, id, ScoreRunning, attempt)
+	var raw string
+	err = tx.QueryRow("UPDATE scoring_jobs SET status=?, failure=? WHERE session_id=? AND status=? AND attempt=? RETURNING conditions", status, failure, id, ScoreRunning, attempt).Scan(&raw)
 	if err != nil {
 		return err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n != 1 {
-		return errors.New("scoring attempt no longer active")
 	}
 	if failure == "" {
+		// This is the exact job used by the scorer, including a retry after
+		// config reload. Project only report fields, preserving submitted IDs.
+		var basis ReportBasis
+		if err := json.Unmarshal([]byte(raw), &basis); err != nil {
+			return err
+		}
+		basis.AnswerMessageIDs = score.Basis.AnswerMessageIDs
+		score.Basis = basis
 		if err := saveScore(tx, score); err != nil {
 			return err
 		}
