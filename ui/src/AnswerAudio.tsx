@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -56,7 +57,7 @@ export function useAnswerPlayback(session: string, busy: boolean) {
     return stop;
   }, [busy, stop]);
 
-  async function play(mid: number) {
+  async function play(mid: number, owner = session) {
     stop();
     if (busy) return;
     const request = new AbortController();
@@ -81,14 +82,14 @@ export function useAnswerPlayback(session: string, busy: boolean) {
       await ctx.resume();
       if (signal.aborted) return;
       const response = await fetch(
-        `/sessions/${encodeURIComponent(session)}/messages/${mid}/audio`,
+        `/sessions/${encodeURIComponent(owner)}/messages/${mid}/audio`,
         { signal, cache: "no-store" },
       );
       if (signal.aborted) return;
       if (response.status === 404) {
         stop();
         setSelection({ mid, state: "changed" });
-        void client.invalidateQueries({ queryKey: ["session", session] });
+        void client.invalidateQueries({ queryKey: ["session", owner] });
         return;
       }
       if (!response.ok) throw new Error("audio unavailable");
@@ -138,13 +139,16 @@ function Progress({
 
 export function AnswerAudio({
   mid,
+  session,
   recording,
   player,
 }: {
   mid: number;
+  session?: string;
   recording?: Recording;
   player: AnswerPlayer;
 }) {
+  const info = useId();
   const { selection, busy, stop, play } = player;
   const state = selection?.mid === mid ? selection.state : undefined;
   const active = state === "loading" || state === "playing";
@@ -173,13 +177,13 @@ export function AnswerAudio({
       <button
         type="button"
         disabled={!!reason}
-        aria-describedby={`audio-info-${mid}`}
-        onClick={() => (active ? stop() : void play(mid))}
+        aria-describedby={info}
+        onClick={() => (active ? stop() : void play(mid, session))}
       >
         <span aria-hidden="true">{active ? "■" : "▶"}</span>
         {label}
       </button>
-      <span id={`audio-info-${mid}`} aria-live="polite">
+      <span id={info} aria-live="polite">
         {reason ||
           (state === "error"
             ? "回听失败，请检查连接和播放权限后重试。"

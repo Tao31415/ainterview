@@ -1,7 +1,7 @@
 import type { RetakeQuestion } from "./Retake";
 import type { ReviewMessage } from "./ReviewPanel";
 
-type Dimension = {
+export type Dimension = {
   name: string;
   reason: string;
 } & (

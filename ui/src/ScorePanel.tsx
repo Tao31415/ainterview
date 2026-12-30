@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAnswerPlayback } from "./AnswerAudio";
+import { CompareAnswers, invalidateComparisons } from "./CompareAnswers";
 import { DeliveryPanel } from "./DeliveryPanel";
 import { FinalizationNotice } from "./FinalizationNotice";
 import type { Citation } from "./QuestionFeedback";
@@ -78,6 +79,7 @@ export function useScoreUpdates() {
   }
   function update(id?: string, rejection?: string) {
     void refresh(historyKey);
+    invalidateComparisons(client, id);
     void refresh(id ? detailKey(id) : ["session"]);
     if (!id) setRequestError(undefined);
     else if (rejection) setRequestError({ id, message: rejection });
@@ -85,6 +87,7 @@ export function useScoreUpdates() {
   }
   function deleted({ session_id: id, scope }: Cleanup) {
     const queryKey = detailKey(id);
+    invalidateComparisons(client, id, scope);
     void client.cancelQueries({ queryKey });
     void client.cancelQueries({ queryKey: historyKey });
     if (scope === "session") {
@@ -286,6 +289,16 @@ export function ScorePanel({
               <RetakeOrigin
                 source={current.retake}
                 question={current.messages[0]?.text}
+              />
+            )}
+            {current.retake && current.reports.length > 0 && (
+              <CompareAnswers
+                key={`comparison-${id}`}
+                id={id}
+                source={current.retake.session_id}
+                stop={player.stop}
+                busy={audioBusy}
+                connected={connected}
               />
             )}
             {current.practice_config ? (
