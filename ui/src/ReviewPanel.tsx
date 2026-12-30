@@ -117,11 +117,13 @@ function Extract({
 }
 
 export function ReviewPanel({
+  recordingDeleted,
   player,
   id,
   review,
   messages,
 }: {
+  recordingDeleted: boolean;
   player: AnswerPlayer;
   id: string;
   review: Review;
@@ -301,7 +303,11 @@ export function ReviewPanel({
       {draft || saving ? (
         <p className="note">请先保存或取消复盘修改，再导出本场。</p>
       ) : (
-        <SessionExport id={id} stop={player.stop} />
+        <SessionExport
+          key={recordingDeleted ? "text" : "original"}
+          id={id}
+          stop={player.stop}
+        />
       )}
       <div className="review-tabs">
         {views.map((v) => (

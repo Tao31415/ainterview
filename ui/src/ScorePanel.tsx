@@ -1,8 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useAnswerPlayback } from "./AnswerAudio";
 import { FinalizationNotice } from "./FinalizationNotice";
 import { type Review, type ReviewMessage, ReviewPanel } from "./ReviewPanel";
+import {
+  type Cleanup,
+  SessionDeletion,
+  deleteMaterials,
+} from "./SessionDeletion";
 import type { Envelope, Finalization, PracticeConfig } from "./transport";
 
 interface ScoreState {
@@ -20,6 +25,7 @@ interface SessionSummary extends ScoreState {
 }
 
 interface SessionDetail extends ScoreState {
+  recording_deleted?: boolean;
   review?: Review;
   finalization?: Finalization;
   practice_config: PracticeConfig | null;
@@ -70,7 +76,33 @@ export function useScoreUpdates() {
     else if (rejection) setRequestError({ id, message: rejection });
     else setRequestError((old) => (old?.id === id ? undefined : old));
   }
-  return { update, requestError };
+  function deleted({ session_id: id, scope }: Cleanup) {
+    const queryKey = detailKey(id);
+    void client.cancelQueries({ queryKey });
+    void client.cancelQueries({ queryKey: historyKey });
+    if (scope === "session") {
+      client.setQueryData(queryKey, null);
+      client.setQueryData<SessionSummary[]>(historyKey, (rows) =>
+        rows?.filter((row) => row.session_id !== id),
+      );
+    } else {
+      client.setQueryData<SessionDetail | null>(
+        queryKey,
+        (data) =>
+          data && {
+            ...data,
+            recording_deleted: true,
+            messages: data.messages.map((m) =>
+              m.audio ? { ...m, audio: { status: "deleted" as const } } : m,
+            ),
+          },
+      );
+      void client.invalidateQueries({ queryKey });
+    }
+    void client.invalidateQueries({ queryKey: historyKey });
+    setRequestError((old) => (old?.id === id ? undefined : old));
+  }
+  return { update, requestError, deleted };
 }
 
 function statusLabel(item: ScoreState) {
@@ -89,6 +121,7 @@ function statusLabel(item: ScoreState) {
 }
 
 interface Props {
+  onDeleted: (item: Cleanup) => void;
   audioBusy: boolean;
   endedId: string;
   connected: boolean;
@@ -97,6 +130,7 @@ interface Props {
 }
 
 export function ScorePanel({
+  onDeleted,
   endedId,
   connected,
   send,
@@ -108,6 +142,7 @@ export function ScorePanel({
   const player = useAnswerPlayback(id, audioBusy);
   function select(id: string) {
     player.stop();
+    setNotice("");
     setSelectedId(id);
     try {
       sessionStorage.setItem(selectionKey, id);
@@ -121,17 +156,69 @@ export function ScorePanel({
       queryHistory<SessionSummary[]>("/sessions", signal),
   });
   const history = sessions.data ?? [];
+  const pending = useQuery({
+    queryKey: [...historyKey, "pending-cleanups"],
+    queryFn: ({ signal }) =>
+      queryHistory<Cleanup[]>("/sessions/pending-cleanups", signal),
+  });
+  const [deleting, setDeleting] = useState(false);
+  const [notice, setNotice] = useState("");
+  async function submit(item: Cleanup) {
+    if (deleting) return;
+    if (item.session_id === id) player.stop();
+    setDeleting(true);
+    setNotice("");
+    try {
+      const result = await deleteMaterials(item);
+      if (result === "gone") {
+        onDeleted({ ...item, scope: "session" });
+        setNotice("本场已不在历史中。");
+      } else {
+        onDeleted(item);
+        const message =
+          result === "pending"
+            ? "本机文件清理未完成，请在历史会话下重试。"
+            : item.scope === "audio"
+              ? "已删除本场录音。"
+              : "已删除整场练习。";
+        setNotice(`会话 ${item.session_id.slice(-6)} · ${message}`);
+      }
+    } catch (err) {
+      void sessions.refetch();
+      void pending.refetch();
+      if (id) void detail.refetch();
+      if (err instanceof TypeError)
+        throw new Error("未收到删除结果，请重新连接后核对历史与清理状态。");
+      throw err;
+    } finally {
+      setDeleting(false);
+    }
+  }
   const detail = useQuery({
     queryKey: detailKey(id),
-    queryFn: ({ signal }) =>
-      queryHistory<SessionDetail>(
-        `/sessions/${encodeURIComponent(id)}`,
+    queryFn: async ({ signal }): Promise<SessionDetail | null> => {
+      const response = await fetch(`/sessions/${encodeURIComponent(id)}`, {
         signal,
-      ),
+      });
+      if (response.status === 404) return null;
+      if (!response.ok) throw new Error("无法读取本场历史。");
+      return response.json();
+    },
     enabled: !!id,
     retry: false,
   });
   const current = detail.data;
+  // A closed tab may have missed the notification. A 404 on reload also
+  // clears the remembered selection instead of retrying an absent session.
+  useEffect(() => {
+    if (current !== null || !selectedId) return;
+    setSelectedId("");
+    try {
+      sessionStorage.removeItem(selectionKey);
+    } catch {
+      // Site storage may be unavailable.
+    }
+  }, [current, selectedId]);
   const score = current?.score;
   const failed = current?.score_status === "failed";
   const canRerun = current?.score_status === "success" && id === endedId;
@@ -147,7 +234,12 @@ export function ScorePanel({
         )}
       </div>
       <div className="score" data-testid="score-panel">
-        {!id ? (
+        {notice && (
+          <p className="note" aria-live="polite">
+            {notice}
+          </p>
+        )}
+        {!id || current === null ? (
           <p className="hint" data-testid="score-empty">
             会话结束后在这里查看评分，练习期间也可选择历史会话。
           </p>
@@ -267,9 +359,23 @@ export function ScorePanel({
                 {requestError.message}
               </p>
             )}
+            {current.review &&
+              !pending.data?.some((item) => item.session_id === id) && (
+                <SessionDeletion
+                  key={`delete-${id}-${!!current.recording_deleted}`}
+                  id={id}
+                  review={current.review}
+                  scoring={current.score_status === "scoring"}
+                  recordingDeleted={!!current.recording_deleted}
+                  endedAt={history.find((s) => s.session_id === id)?.ended_at}
+                  deleting={deleting}
+                  submit={submit}
+                />
+              )}
             {current.review ? (
               <ReviewPanel
                 key={id}
+                recordingDeleted={!!current.recording_deleted}
                 player={player}
                 id={id}
                 review={current.review}
@@ -292,6 +398,38 @@ export function ScorePanel({
           </div>
         )}
         <h3>历史会话</h3>
+        {pending.isError && (
+          <p className="error">
+            无法检查未完成的清理。{" "}
+            <button type="button" onClick={() => void pending.refetch()}>
+              重新检查
+            </button>
+          </p>
+        )}
+        {pending.data?.map((item) => (
+          <div className="cleanup" key={item.session_id}>
+            <strong>
+              清理未完成 · {item.scope === "audio" ? "只删录音" : "删除整场"}
+            </strong>
+            <p>
+              会话 {item.session_id}{" "}
+              的删除已生效，本机可能仍有残留文件。请检查存储和目录权限后按原范围重试。
+            </p>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() =>
+                void submit(item).catch((e) =>
+                  setNotice(
+                    e instanceof Error ? e.message : "清理失败，请重试。",
+                  ),
+                )
+              }
+            >
+              重试清理
+            </button>
+          </div>
+        ))}
         {sessions.isError ? (
           <p className="error">
             历史加载失败。{" "}

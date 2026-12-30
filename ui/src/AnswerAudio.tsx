@@ -8,6 +8,7 @@ import {
 } from "react";
 
 const unavailable = {
+  deleted: "录音已删除，无法回听。",
   unlocated: "缺少可靠的录音位置，无法准确回听。",
   missing: "找不到本场录音文件。",
   invalid_range: "这段原声超出了录音文件的范围。",

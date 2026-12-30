@@ -19,6 +19,7 @@ type SessionMaterials struct {
 	Missing            []MissingInput
 	Score              Score
 	ScoreStatus        string
+	RecordingDeleted   bool
 	audioDir           string
 	recordings         map[int64]*AnswerAudio
 }
@@ -33,7 +34,7 @@ func (s *Store) ExportMaterials(ctx context.Context, id string) (*SessionMateria
 	if m.Review, err = loadReview(tx, id); err != nil {
 		return nil, err
 	}
-	if err := tx.QueryRow("SELECT started_at, ended_at FROM sessions WHERE id=? AND ended_at IS NOT NULL", id).Scan(&m.StartedAt, &m.EndedAt); err != nil {
+	if err := tx.QueryRow("SELECT started_at, ended_at, recording_deleted FROM sessions WHERE id=? AND ended_at IS NOT NULL", id).Scan(&m.StartedAt, &m.EndedAt, &m.RecordingDeleted); err != nil {
 		return nil, err
 	}
 	if m.Messages, err = readMessages(tx, id); err != nil {

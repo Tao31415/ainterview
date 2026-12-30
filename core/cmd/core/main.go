@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -109,9 +110,12 @@ func (app *coreApp) routes(store *storage.Store) http.Handler {
 	mux.HandleFunc("/score", scoreHandler(store))
 	mux.HandleFunc("/sessions", sessionsHandler(store))
 	mux.HandleFunc("/sessions/", sessionDetailHandler(store))
-	mux.HandleFunc("/sessions/{id}/export", sessionExportHandler(store))
+	reads := &sessionReads{active: make(map[*http.Request]context.CancelFunc)}
+	mux.HandleFunc("/sessions/pending-cleanups", pendingCleanupsHandler(store))
+	mux.HandleFunc("/sessions/{id}/deletion", deletionHandler(app.conversation, reads))
+	mux.HandleFunc("/sessions/{id}/export", reads.track(sessionExportHandler(store)))
 	mux.HandleFunc("/sessions/{id}/review", reviewHandler(store, app.conversation.ReviewChanged))
-	mux.HandleFunc("/sessions/{id}/messages/{mid}/audio", answerAudioHandler(store))
+	mux.HandleFunc("/sessions/{id}/messages/{mid}/audio", reads.track(answerAudioHandler(store)))
 	mux.HandleFunc("/ws", app.handleWS)
 
 	return mux
@@ -347,6 +351,7 @@ func toScoreResponse(sc storage.Score) scoreResponse {
 // or 404 when no session has been scored yet.
 func scoreHandler(store *storage.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		sc, err := store.LatestScore()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -380,7 +385,8 @@ type sessionMessageResponse struct {
 }
 
 type sessionDetailResponse struct {
-	Review *storage.Review `json:"review,omitempty"`
+	RecordingDeleted bool            `json:"recording_deleted,omitempty"`
+	Review           *storage.Review `json:"review,omitempty"`
 	storage.ScoreState
 	Finalization   *storage.Finalization    `json:"finalization,omitempty"`
 	SessionID      string                   `json:"session_id"`
@@ -392,6 +398,7 @@ type sessionDetailResponse struct {
 // sessionsHandler lists ended sessions with their latest score summary.
 func sessionsHandler(store *storage.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		items, err := store.ListSessions()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -421,18 +428,19 @@ func sessionsHandler(store *storage.Store) http.HandlerFunc {
 // sessionDetailHandler returns one session's transcript and latest score.
 func sessionDetailHandler(store *storage.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		id := strings.TrimPrefix(r.URL.Path, "/sessions/")
 		if id == "" || strings.Contains(id, "/") {
 			http.NotFound(w, r)
 			return
 		}
-		exists, err := store.SessionExists(id)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+		deleted, err := store.RecordingDeleted(id)
+		if errors.Is(err, sql.ErrNoRows) {
+			http.NotFound(w, r)
 			return
 		}
-		if !exists {
-			http.NotFound(w, r)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		review, err := store.Review(id)
@@ -478,7 +486,8 @@ func sessionDetailHandler(store *storage.Store) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(sessionDetailResponse{Review: review,
+		_ = json.NewEncoder(w).Encode(sessionDetailResponse{
+			RecordingDeleted: deleted, Review: review,
 			ScoreState:     state,
 			Finalization:   finalization,
 			SessionID:      id,

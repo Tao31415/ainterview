@@ -398,6 +398,38 @@ node scripts/verify-m1.cjs --answer-audio
 node scripts/verify-m1.cjs --export
 ```
 
+### 切片 36 删除本机资料与 M3 验收
+
+[工单 #38](https://github.com/Tao31415/ainterview/issues/38) 对应用户故事 27–28，接续[按场导出 #64](https://github.com/Tao31415/ainterview/pull/64) 合入 `main` 的 `9982bf1`。[ADR 0038](adr/0038-session-deletion.md) 记录确认、清理中断、重试与评分的边界。
+
+**2026-12-30 本机验收**　启动真实 Core、Vite 和 Chromium 161.0.8219.4。Opus 和 PCM 回退通道分别使用独立临时目录、回环模型与合成音频。每条通道从同一组 M3 场景开始，依次核对复盘、重启回听、导出和删除。
+
+| 场景 | 核对结果 |
+| --- | --- |
+| 甲场两题 | 项目背景下有两段语音与一行文字补充，技术选型追问下有一段文字。取消题目、恢复并逐段确认归属，重启后原文、归属和 81 分不变。完成乙场后从历史再选甲场，乙场 93 分不串场 |
+| 回听与离线副本 | 两段分别只检出 440 Hz 与 880 Hz。一次完整双通道复测中，四次回听各约 1,000 ms，段内停顿各约 200 ms。375px 下预览并下载 ZIP，两份 WAV 与回听接口逐字节相同。断网解压打开离线页，按题阅读并播完两段，未请求外部资源 |
+| 取消与只删录音 | 按钮和 Esc 取消都未发删除请求，原文件字节及详情不变。确认只删录音后两页同时停播，第三页原预览关闭，旧确认返回 412。重启后旧回听地址仍为 404。新 ZIP 仅含离线页和清单，四段发言、成绩和归属保留 |
+| 删除整场与重试 | 在临时录音路径放置含标记文件的目录，模拟无法清理。确认后甲场在两页消失，列表、详情、原声、评分和导出均取不到甲场资料。重启后仍可重试，重试失败未递归删除标记。恢复路径后重试成功。乙场资料和手中另存的甲场 WAV 不变 |
+| 迟到的评分 | 另建丙场，挂起评分后删除整场，再放行响应。页面转录、事件流、历史与重启后的快照均无丙场资料，最近成绩仍为乙场 93 分 |
+
+HTTP 和双工通道用例另验旧资料无可靠定位、零分、错误确认、进行中拒绝、数据库提交失败回滚、恢复旧文件无法恢复回听、两种范围中断后重试、删除旧场不影响活跃场、已开始传输的 WAV 和 ZIP 中止。只删录音时正在进行的文字评分仍可保存。删除整场后评分请求被取消，复盘、评分任务、维度分和消息关联数据均已清理。
+
+按[切片 27](#切片-27-和-m1-验收记录)准备 Playwright，另需系统 `unzip`。在仓库根目录运行下列命令。切片 32 另列五组原有浏览器回归。
+
+```sh
+(cd core && go test -race -shuffle=on -count=5 ./... && go test -race -shuffle=on -count=1 -tags=baseline ./...)
+(cd core && go test -race -shuffle=on -count=20 -run '^Test(SessionExport|AnswerAudio|Segmenter|ReviewLegacy|TransportFinalization|SessionDeletion)' ./cmd/core ./internal/audio ./internal/transport)
+(cd core && go vet ./... && go vet -tags=baseline ./... && go build ./... && go build -tags=baseline ./...)
+(cd ui && node_modules/.bin/biome check . && node_modules/.bin/tsc -b && node_modules/.bin/vite build)
+ui/node_modules/.bin/biome check --config-path=ui scripts/
+node scripts/verify-m1.cjs --review
+node scripts/verify-m1.cjs --answer-audio
+node scripts/verify-m1.cjs --export
+node scripts/verify-m1.cjs --deletion
+```
+
+本次验证覆盖 M3 的本机资料管理流程。没有使用真人录音、物理设备或付费模型，无法据此确认真实听感或 [#34](https://github.com/Tao31415/ainterview/issues/34) 的真实提速。多版报告和重练关联需在 M4、M5 接入后继续验证删除边界。
+
 ## M4　评分报告
 
 - 整场保留总分和维度分。每题按适用维度给分，引用真实回答原句，解释原因并给出下一次能尝试的改进建议。点击依据可定位到 M3 的回答，录音可用时可回听。

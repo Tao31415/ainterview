@@ -159,8 +159,15 @@ func TestScoreHandlerReturnsLatestScore(t *testing.T) {
 		t.Fatalf("expected 404 with no score, got %d", rec.Code)
 	}
 
+	id, err := store.StartSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EndSession(); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.SaveScore(storage.Score{
-		SessionID: "s1",
+		SessionID: id,
 		Overall:   88,
 		Dimensions: []storage.DimensionScore{
 			{Name: "depth", Score: 90},
@@ -180,7 +187,7 @@ func TestScoreHandlerReturnsLatestScore(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode score: %v", err)
 	}
-	if got.SessionID != "s1" || got.Overall != 88 || len(got.Dimensions) != 2 {
+	if got.SessionID != id || got.Overall != 88 || len(got.Dimensions) != 2 {
 		t.Fatalf("unexpected score response: %+v", got)
 	}
 	if got.Dimensions[0].Name != "depth" || got.Dimensions[0].Score != 90 || got.CreatedAt == 0 {

@@ -50,6 +50,8 @@ type Score struct {
 // real-time append (ADR 0003).
 type Store struct {
 	failedWrites sync.Map // session ID -> failed ScoreState not yet writable
+	// Only one file cleanup may own a session ID at a time.
+	cleanupMu sync.Mutex
 	// Serialize shutdown with recording and finalization so a late ASR result
 	// cannot replace a new process's checkpoint after this store closes.
 	finalizeMu   sync.Mutex
@@ -156,12 +158,12 @@ CREATE TABLE IF NOT EXISTS dimension_scores (
 	name TEXT,
 	score REAL
 );`
-	if _, err := s.db.Exec(schema + reviewSchema + recordingSchema); err != nil {
+	if _, err := s.db.Exec(schema + reviewSchema + recordingSchema + cleanupSchema); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	// Older databases already have sessions, so add the snapshot columns
 	// individually instead of relying on CREATE TABLE IF NOT EXISTS.
-	for _, column := range []string{"practice_config_id TEXT", "practice_config TEXT", "opening TEXT", "playback_mode TEXT NOT NULL DEFAULT 'whole'", "reply_notice TEXT"} {
+	for _, column := range []string{"practice_config_id TEXT", "practice_config TEXT", "opening TEXT", "playback_mode TEXT NOT NULL DEFAULT 'whole'", "reply_notice TEXT", "recording_deleted INTEGER NOT NULL DEFAULT 0"} {
 		name := column[:strings.IndexByte(column, ' ')]
 		var present int
 		if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name=?`, name).Scan(&present); err != nil {
@@ -461,6 +463,10 @@ func (s *Store) SaveScore(score Score) error {
 }
 
 func saveScore(tx *sql.Tx, score Score) error {
+	var exists int
+	if err := tx.QueryRow("SELECT 1 FROM sessions WHERE id=?", score.SessionID).Scan(&exists); err != nil {
+		return err
+	}
 	if score.CreatedAt.IsZero() {
 		score.CreatedAt = time.Now()
 	}
