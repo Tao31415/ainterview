@@ -201,6 +201,9 @@ func (s *Server) snapshot(ctx context.Context, ownerID string) SessionSnapshotDa
 		snapshot.PlaybackMode, _ = s.store.PlaybackMode(sessionID)
 		snapshot.Opening, _ = s.store.SessionOpening(sessionID)
 	}
+	if snapshot.Opening != nil && snapshot.Opening.SingleQuestion {
+		snapshot.Retake, _ = s.store.SessionRetake(sessionID)
+	}
 	return snapshot
 }
 
@@ -228,16 +231,20 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 	switch env.Type {
 	case FrameProviderCheck:
 		s.handleProviderCheck(ctx, v, env)
-	case FrameSessionStart:
+	case FrameSessionStart, FrameSessionRetake:
 		s.checkController(v.ownerID)
 		s.transitions.Lock()
 		defer s.transitions.Unlock()
+		if env.Type == FrameSessionRetake && (s.closing != nil || s.activeSessionID() != "") {
+			v.rejectRetake(ctx, errors.New("已有进行中或收尾中的会话，请结束本场后再重练。"))
+			return
+		}
 		if s.closing != nil {
 			_ = v.writeEnv(ctx, Envelope{Type: FrameSessionStatus, Data: s.closingStatus()})
 			return
 		}
 		payload, _ := env.Data.(map[string]any)
-		if _, retry := payload["retry_opening"]; retry {
+		if _, retry := payload["retry_opening"]; env.Type == FrameSessionStart && retry {
 			v.retryOpening(ctx, payload)
 			return
 		}
@@ -248,7 +255,15 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 		// Only a new session can consume the page's next practice selection.
 		var practice *storage.PracticeConfig
 		var mode string
-		if !hadActive {
+		var retake *storage.RetakeRequest
+		if env.Type == FrameSessionRetake {
+			var err error
+			retake, mode, err = parseRetake(payload)
+			if err != nil {
+				v.rejectRetake(ctx, err)
+				return
+			}
+		} else if !hadActive {
 			if value, ok := payload["opening_mode"]; ok {
 				mode, _ = value.(string)
 				if mode != "text" && mode != "voice" {
@@ -271,8 +286,17 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 				return
 			}
 		}
-		claim, err := s.start(ctx, v.ownerID, practice, mode)
+		claim, err := s.start(ctx, v.ownerID, practice, mode, retake)
 		if err != nil {
+			if retake != nil {
+				switch err {
+				case storage.ErrRetakeQuestion, storage.ErrRetakeReport, storage.ErrRetakeRubric, storage.ErrRetakeDuplicate:
+				default:
+					err = errors.New("未能开始重练，请检查历史记录和本机存储。")
+				}
+				v.rejectRetake(ctx, err)
+				return
+			}
 			v.fail(ctx, v.sessionID, err)
 			return
 		}
@@ -287,7 +311,8 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 		} else {
 			v.sessionID = ""
 		}
-		status := SessionStatus{PlaybackMode: s.store.ActivePlaybackMode(), Opening: s.store.ActiveOpening(), Status: StatusActive, SessionID: claim.SessionID, Control: claim.Control, PracticeConfig: s.store.ActivePracticeConfig()}
+		status := v.activeStatus()
+		status.Control = claim.Control
 		_ = v.writeEnv(ctx, Envelope{Type: FrameSessionStatus, Data: status})
 		if claim.Control {
 			if hadActive && !wasController {
@@ -296,7 +321,7 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 			}
 			status.Control = false
 			s.broadcast(ctx, FrameSessionStatus, status, v.ownerID)
-			if !hadActive && mode != "" {
+			if !hadActive && mode != "" && (retake == nil || mode == "voice") {
 				v.beginOpening(ctx, status.Opening)
 			}
 		}

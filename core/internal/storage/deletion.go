@@ -108,6 +108,7 @@ func (s *Store) commitDeletion(item Cleanup) error {
 		queries = append(queries,
 			"DELETE FROM review_sources WHERE message_id IN (SELECT id FROM messages WHERE session_id=?)",
 			"DELETE FROM session_reviews WHERE session_id=?",
+			"DELETE FROM session_retakes WHERE session_id=?1 OR source_session_id=?1",
 			"DELETE FROM messages WHERE session_id=?",
 			"DELETE FROM dimension_scores WHERE session_id=?",
 			"DELETE FROM scores WHERE session_id=?",

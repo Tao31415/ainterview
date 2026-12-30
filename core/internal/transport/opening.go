@@ -123,7 +123,11 @@ func (c *Conversation) stopOpening() {
 }
 
 func (v *voicePipeline) activeStatus() SessionStatus {
-	return SessionStatus{PlaybackMode: v.store.ActivePlaybackMode(), Opening: v.store.ActiveOpening(), Status: StatusActive, SessionID: v.store.SessionID(), Control: true, PracticeConfig: v.store.ActivePracticeConfig()}
+	status := SessionStatus{PlaybackMode: v.store.ActivePlaybackMode(), Opening: v.store.ActiveOpening(), Status: StatusActive, SessionID: v.store.SessionID(), Control: true, PracticeConfig: v.store.ActivePracticeConfig()}
+	if status.Opening != nil && status.Opening.SingleQuestion {
+		status.Retake, _ = v.store.SessionRetake(status.SessionID)
+	}
+	return status
 }
 
 func (v *voicePipeline) notifyOpening() {

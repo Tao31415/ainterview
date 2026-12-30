@@ -135,14 +135,16 @@ func TestFirstRunEditableLists(t *testing.T) {
 type checkEvent struct {
 	Type string `json:"type"`
 	Data struct {
-		Kind        string `json:"kind"`
-		OK          bool   `json:"ok"`
-		Message     string `json:"message"`
-		Text        string `json:"text"`
-		ID          string `json:"session_id"`
-		Status      string `json:"status"`
-		ScoreStatus string `json:"score_status"`
-		Attempt     int    `json:"score_attempt"`
+		Opening     *storage.Opening  `json:"opening"`
+		Retake      *testRetakeSource `json:"retake"`
+		Kind        string            `json:"kind"`
+		OK          bool              `json:"ok"`
+		Message     string            `json:"message"`
+		Text        string            `json:"text"`
+		ID          string            `json:"session_id"`
+		Status      string            `json:"status"`
+		ScoreStatus string            `json:"score_status"`
+		Attempt     int               `json:"score_attempt"`
 	} `json:"data"`
 }
 

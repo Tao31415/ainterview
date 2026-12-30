@@ -11,6 +11,7 @@ const (
 	FrameAudioResume     FrameType = "audio.resume"
 	FrameProviderCheck   FrameType = "provider.check"
 	FrameSessionStart    FrameType = "session.start"
+	FrameSessionRetake   FrameType = "session.retake"
 	FrameOpeningPlayback FrameType = "opening.playback"
 	FrameSessionEnd      FrameType = "session.end"
 	FrameChatSend        FrameType = "chat.send"
@@ -54,6 +55,7 @@ type SessionRef struct {
 // SessionStatus is the payload of a session.status or session.idle event.
 // Control tells the receiving page whether it owns the active session.
 type SessionStatus struct {
+	Retake         *storage.RetakeSource   `json:"retake,omitempty"`
 	PlaybackMode   string                  `json:"playback_mode,omitempty"`
 	Opening        *storage.Opening        `json:"opening,omitempty"`
 	Finalization   *storage.Finalization   `json:"finalization,omitempty"`
@@ -109,6 +111,7 @@ type SnapshotMessage struct {
 // reconnecting UI can restore session state from persisted storage. Control is
 // true only when this connection is the single controller of an active session.
 type SessionSnapshotData struct {
+	Retake         *storage.RetakeSource   `json:"retake,omitempty"`
 	Reply          *ReplyState             `json:"reply,omitempty"`
 	PlaybackMode   string                  `json:"playback_mode,omitempty"`
 	Opening        *storage.Opening        `json:"opening,omitempty"`

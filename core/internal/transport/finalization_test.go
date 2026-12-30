@@ -120,6 +120,10 @@ func TestTransportFinalizationWithoutAnyUsableAnswer(t *testing.T) {
 			if e := expectEvent(t, conn, FrameError).Data.(map[string]any); e["kind"] != "score_request" || e["session_id"] != id || e["message"] != "会话尚未收尾完成" {
 				t.Fatal("rerun accepted during finalization")
 			}
+			sendEnvelope(t, conn, Envelope{Type: FrameSessionRetake, Data: map[string]any{"opening_mode": "text"}})
+			if e := expectEvent(t, conn, FrameError).Data.(map[string]any); e["kind"] != "retake" || e["message"] != "已有进行中或收尾中的会话，请结束本场后再重练。" {
+				t.Fatal("retake did not respect finalization")
+			}
 			receive(t, asr.requests) <- "  "
 			idle := expectEvent(t, conn, FrameSessionIdle)
 			if idle.Data.(map[string]any)["scoring"] != false {

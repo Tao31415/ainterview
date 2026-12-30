@@ -160,7 +160,7 @@ CREATE TABLE IF NOT EXISTS dimension_scores (
 	name TEXT,
 	score REAL
 );`
-	if _, err := s.db.Exec(schema + reviewSchema + recordingSchema + cleanupSchema); err != nil {
+	if _, err := s.db.Exec(schema + reviewSchema + recordingSchema + cleanupSchema + retakeSchema); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	// Older databases already have sessions, so add the snapshot columns
@@ -249,6 +249,10 @@ func (s *Store) StartSessionWithPracticeConfig(p PracticeConfig) (string, error)
 // StartPractice snapshots the playback policy in the same insert as the
 // practice and opening. Sessions predating this policy always use whole.
 func (s *Store) StartPractice(p PracticeConfig, mode, playback string) (string, error) {
+	return s.startPractice(p, mode, playback, nil)
+}
+
+func (s *Store) startPractice(p PracticeConfig, mode, playback string, retake *RetakeRequest) (string, error) {
 	s.finalizeMu.Lock()
 	defer s.finalizeMu.Unlock()
 	if s.closed {
@@ -257,8 +261,24 @@ func (s *Store) StartPractice(p PracticeConfig, mode, playback string) (string, 
 	if playback != "sentence" && playback != "whole" {
 		return "", fmt.Errorf("invalid playback mode")
 	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
 	var opening *Opening
-	if mode != "" {
+	var question QuestionResult
+	if retake != nil {
+		p, question, err = retake.resolve(tx)
+		if err != nil {
+			return "", err
+		}
+		opening = &Opening{Text: "ready", Audio: "skipped", Attempt: 1, SingleQuestion: true, Question: question.Text}
+		if mode == "voice" {
+			opening.Audio = "pending"
+			opening.PlaybackID = "1"
+		}
+	} else if mode != "" {
 		opening = &Opening{Text: "pending", Audio: "skipped", Attempt: 1}
 		if mode == "voice" {
 			opening.Audio = "idle"
@@ -290,10 +310,18 @@ func (s *Store) StartPractice(p PracticeConfig, mode, playback string) (string, 
 	if err != nil {
 		return "", fmt.Errorf("open audio file: %w", err)
 	}
-	if _, err := s.db.Exec(
+	created := time.Now().UnixMilli()
+	_, err = tx.Exec(
 		`INSERT INTO sessions (id, started_at, practice_config_id, practice_config, opening, playback_mode) VALUES (?, ?, ?, ?, ?, ?)`,
-		id, time.Now().UnixMilli(), practiceID, snapshot, state, playback,
-	); err != nil {
+		id, created, practiceID, snapshot, state, playback,
+	)
+	if err == nil && retake != nil {
+		err = retake.save(tx, id, question, created)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
 		_ = f.Close()
 		_ = os.Remove(path)
 		return "", fmt.Errorf("start session: %w", err)
