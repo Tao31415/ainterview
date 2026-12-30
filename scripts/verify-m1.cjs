@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const http = require("node:http");
 const {
   runBrowser,
+  rerunOpening,
   wait,
   button,
   click,
@@ -84,7 +85,11 @@ function provider() {
       const score = await result.promise;
       // Existing aggregate scenarios explicitly decline per-question judgments.
       // The evidence scenario exercises the raw response, including omissions.
-      if (index && !process.argv.includes("--evidence")) {
+      if (
+        index &&
+        !process.argv.includes("--evidence") &&
+        !process.argv.includes("--rescore")
+      ) {
         const evaluations = index.questions.flatMap((q) =>
           (score.dimensions ?? []).map(({ name }) => ({
             session_id: index.session_id,
@@ -612,7 +617,7 @@ async function verifyPractice(p, state, history, detail, row, restart) {
   last.release({ overall: 92, dimensions: [{ name: "clarity", score: 92 }] });
   await visible(p.getByTestId("current-score"), "总分：92.0");
   await selection.selectOption(original);
-  await click(p, "重新评分");
+  await rerunOpening(p);
   await wait(() => state.scores.length === 3, "latest evaluation");
   const rerun = state.scores[2];
   assert.deepEqual(rerun.turns, last.turns);
@@ -787,6 +792,22 @@ async function verify({
     overall: n,
     dimensions: [{ name: "depth", score: n }],
   });
+  if (process.argv.includes("--rescore")) {
+    return require("./rescore.cjs")({
+      p,
+      mode,
+      state,
+      history,
+      detail,
+      row,
+      restart,
+      dataDir,
+      gate,
+      microphone,
+      result,
+      answer,
+    });
+  }
   if (process.argv.includes("--delivery")) {
     return require("./delivery.cjs")({
       p,

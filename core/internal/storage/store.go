@@ -364,8 +364,14 @@ func (s *Store) SessionID() string {
 // a session started. A false result means this is a legacy session whose
 // practice conditions cannot be verified.
 func (s *Store) SessionPracticeConfig(sessionID string) (*PracticeConfig, bool, error) {
+	return sessionPracticeConfig(s.db, sessionID)
+}
+
+func sessionPracticeConfig(q interface {
+	QueryRow(string, ...any) *sql.Row
+}, sessionID string) (*PracticeConfig, bool, error) {
 	var raw sql.NullString
-	if err := s.db.QueryRow(`SELECT practice_config FROM sessions WHERE id=?`, sessionID).Scan(&raw); err != nil {
+	if err := q.QueryRow(`SELECT practice_config FROM sessions WHERE id=?`, sessionID).Scan(&raw); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, false, nil
 		}

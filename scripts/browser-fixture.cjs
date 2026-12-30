@@ -48,6 +48,13 @@ async function savePractice(p, method, status = method === "PUT" ? 200 : 201) {
   if (response.ok()) return response.json();
 }
 
+async function rerunOpening(p) {
+  await click(p, "重跑评分");
+  const dialog = p.getByRole("dialog");
+  await dialog.getByLabel("本次评分标准").selectOption("opening");
+  await click(dialog, "确认重跑");
+}
+
 async function prepare(p, url, playback = "whole") {
   await p.getByTestId("config").waitFor();
   for (const key of ["llm", "asr", "tts"]) {
@@ -223,6 +230,7 @@ async function runBrowser(suite) {
 }
 module.exports = {
   runBrowser,
+  rerunOpening,
   wait,
   button,
   click,

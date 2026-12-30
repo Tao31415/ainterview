@@ -113,6 +113,7 @@ func (app *coreApp) routes(store *storage.Store) http.Handler {
 	reads := &sessionReads{active: make(map[*http.Request]context.CancelFunc)}
 	mux.HandleFunc("/sessions/pending-cleanups", pendingCleanupsHandler(store))
 	mux.HandleFunc("/sessions/{id}/deletion", deletionHandler(app.conversation, reads))
+	mux.HandleFunc("GET /sessions/{id}/rescore", reads.track(app.previewRerun))
 	mux.HandleFunc("/sessions/{id}/delivery", reads.track(deliveryHandler(store)))
 	mux.HandleFunc("/sessions/{id}/export", reads.track(sessionExportHandler(store)))
 	mux.HandleFunc("/sessions/{id}/review", reviewHandler(store, app.conversation.ReviewChanged))

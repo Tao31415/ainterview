@@ -51,17 +51,25 @@ func (s *Store) SessionReports(id string) (ScoreState, []Score, error) {
 	return s.sessionReports(tx, id, false)
 }
 
-func (s *Store) sessionReports(tx *sql.Tx, id string, latestOnly bool) (ScoreState, []Score, error) {
+func (s *Store) scoringState(tx *sql.Tx, id string) (ScoreState, error) {
 	var state ScoreState
 	err := tx.QueryRow("SELECT status, attempt, failure FROM scoring_jobs WHERE session_id=?", id).Scan(&state.Status, &state.Attempt, &state.Error)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return ScoreState{}, err
+	}
+	return s.visibleState(id, state), nil
+}
+
+func (s *Store) sessionReports(tx *sql.Tx, id string, latestOnly bool) (ScoreState, []Score, error) {
+	state, err := s.scoringState(tx, id)
+	if err != nil {
 		return ScoreState{}, nil, err
 	}
 	reports, err := readReports(tx, id, latestOnly)
 	if state.Status == "" && len(reports) > 0 {
 		state.Status = ScoreSuccess
 	}
-	return s.visibleState(id, state), reports, err
+	return state, reports, err
 }
 
 func (s *Store) SessionScore(id string) (ScoreState, Score, error) {
@@ -147,17 +155,14 @@ var ErrNoAnswers = errors.New("no available answers")
 
 // StartScoring claims exactly one attempt. For a retry the previous attempt
 // number is a precondition, even when the new attempt also fails immediately.
-// A legacy rerun supplies its own conditions and still shares the running guard.
-func (s *Store) StartScoring(id string, attempt int, rerun *ScoreConditions) (int, ScoreConditions, error) {
+// Resolve the saved rubric and review in the transaction claiming a rerun.
+// Attempts start at zero for imported sessions with no job.
+func (s *Store) StartScoring(id string, attempt int, rerun *Rerun) (int, ScoreConditions, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, ScoreConditions{}, err
 	}
 	defer tx.Rollback()
-	var exists int
-	if err := tx.QueryRow("SELECT 1 FROM sessions WHERE id=? AND ended_at IS NOT NULL", id).Scan(&exists); err != nil {
-		return 0, ScoreConditions{}, err
-	}
 	var raw string
 	var row *sql.Row
 	if rerun == nil {
@@ -168,14 +173,25 @@ func (s *Store) StartScoring(id string, attempt int, rerun *ScoreConditions) (in
 		row = tx.QueryRow(`
             UPDATE scoring_jobs SET status=?, attempt=attempt+1, failure=''
             WHERE session_id=? AND status=? AND attempt=?
+            AND EXISTS (SELECT 1 FROM sessions WHERE id=scoring_jobs.session_id AND ended_at IS NOT NULL)
             RETURNING attempt, conditions`, ScoreRunning, id, expected, attempt)
 	} else {
 		scope, err := captureScope(tx, id)
 		if err != nil {
 			return 0, ScoreConditions{}, err
 		}
-		rerun.Scope = scope
-		data, err := json.Marshal(rerun)
+		state, err := s.rerunState(tx, id)
+		if err != nil {
+			return 0, ScoreConditions{}, err
+		}
+		if attempt >= 0 && state.Attempt != attempt {
+			return 0, ScoreConditions{}, ErrScoringChanged
+		}
+		conditions, err := rerun.resolve(tx, id, attempt, scope)
+		if err != nil {
+			return 0, ScoreConditions{}, err
+		}
+		data, err := json.Marshal(conditions)
 		if err != nil {
 			return 0, ScoreConditions{}, err
 		}
@@ -183,8 +199,8 @@ func (s *Store) StartScoring(id string, attempt int, rerun *ScoreConditions) (in
             INSERT INTO scoring_jobs(session_id,status,attempt,conditions) VALUES (?,?,1,?)
             ON CONFLICT(session_id) DO UPDATE SET
                 status=excluded.status,attempt=attempt+1,failure='',conditions=excluded.conditions
-            WHERE status NOT IN (?,?) AND (? = -1 OR (status=? AND attempt=?))
-            RETURNING attempt, conditions`, id, ScoreRunning, string(data), ScoreRunning, ScoreSkipped, attempt, ScoreSuccess, attempt)
+            WHERE attempt=?
+            RETURNING attempt, conditions`, id, ScoreRunning, string(data), state.Attempt)
 	}
 	var saved ScoreConditions
 	if err := row.Scan(&attempt, &raw); err != nil {

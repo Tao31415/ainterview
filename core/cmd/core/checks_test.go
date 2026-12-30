@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,6 +33,12 @@ func serveCore(t *testing.T, path string) string {
 
 func serveCoreInDir(t *testing.T, path, dir string) string {
 	t.Helper()
+	base, _ := startCoreInDir(t, path, dir)
+	return base
+}
+
+func startCoreInDir(t *testing.T, path, dir string) (string, func()) {
+	t.Helper()
 	for _, kind := range []string{"LLM", "ASR", "TTS", "OPENAI"} {
 		for _, key := range []string{"API_KEY", "BASE_URL", "MODEL"} {
 			t.Setenv(kind+"_"+key, "")
@@ -47,14 +54,15 @@ func serveCoreInDir(t *testing.T, path, dir string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { store.Close() })
+
 	app := &coreApp{conversation: transport.NewConversation(session.NewSession(0), store), configPath: path}
 	if err := app.rebuild(cfg); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(app.routes(store))
-	t.Cleanup(srv.Close)
-	return srv.URL
+	stop := sync.OnceFunc(func() { srv.Close(); store.Close() })
+	t.Cleanup(stop)
+	return srv.URL, stop
 }
 
 func request(t *testing.T, method, url string, body any, status int) []byte {

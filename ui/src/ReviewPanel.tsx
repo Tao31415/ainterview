@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  type ReactNode,
   type Ref,
   useImperativeHandle,
   useLayoutEffect,
@@ -124,6 +125,7 @@ function Extract({
 }
 
 export function ReviewPanel({
+  rescore,
   locator,
   recordingDeleted,
   player,
@@ -131,6 +133,7 @@ export function ReviewPanel({
   review,
   messages,
 }: {
+  rescore: ReactNode;
   locator: Ref<(target?: Citation) => void>;
   recordingDeleted: boolean;
   player: AnswerPlayer;
@@ -348,13 +351,16 @@ export function ReviewPanel({
         </small>
       </div>
       {draft || saving ? (
-        <p className="note">请先保存或取消复盘修改，再导出本场。</p>
+        <p className="note">请先保存或取消复盘修改，再导出本场或重跑评分。</p>
       ) : (
-        <SessionExport
-          key={recordingDeleted ? "text" : "original"}
-          id={id}
-          stop={player.stop}
-        />
+        <div className="review-actions">
+          {rescore}
+          <SessionExport
+            key={recordingDeleted ? "text" : "original"}
+            id={id}
+            stop={player.stop}
+          />
+        </div>
       )}
       <div className="review-tabs">
         {views.map((v) => (

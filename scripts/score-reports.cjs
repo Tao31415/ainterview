@@ -4,7 +4,13 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
-const { click, visible, wait, savePractice } = require("./browser-fixture.cjs");
+const {
+  click,
+  visible,
+  wait,
+  savePractice,
+  rerunOpening,
+} = require("./browser-fixture.cjs");
 
 const legacy = "1700000000000000000";
 function seed(dir) {
@@ -88,7 +94,7 @@ async function verifyReports({
   await Promise.all([p.waitForEvent("load"), click(p, "保存配置")]);
   await visible(p, "双工通道已连接");
   await visible(body, "评分模型 original");
-  await click(p, "重新评分");
+  await rerunOpening(p);
   await wait(() => state.scores.length === 2, "targeted rerun");
   const rerun = state.scores[1];
   assert.equal(rerun.model, "revised");
@@ -110,7 +116,7 @@ async function verifyReports({
   };
   await verifyVersion(1);
   await visible(row(id), "总分 92.0");
-  await click(p, "重新评分");
+  await rerunOpening(p);
   await wait(() => state.scores.length === 3, "failed rerun");
   state.scores[2].release(result(120));
   await visible(row(id), "评分失败");

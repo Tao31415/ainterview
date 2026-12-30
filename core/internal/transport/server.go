@@ -41,6 +41,7 @@ func NewServer(providers *model.Providers, conversation *Conversation, constrain
 		providers:           providers, Conversation: conversation, constraint: constraint,
 		scorer: scorer, vadConfig: vadCfg, ttsSampleRate: ttsSampleRate,
 	}
+	conversation.manualScoring.Store(&scoringService{providers: providers, scorer: scorer})
 	conversation.resumeOnce.Do(s.resumeFinalization)
 	return s
 }

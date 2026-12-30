@@ -6,7 +6,13 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
-const { check, click, wait, visible } = require("./browser-fixture.cjs");
+const {
+  check,
+  click,
+  wait,
+  visible,
+  rerunOpening,
+} = require("./browser-fixture.cjs");
 const { meter, observe, verifyMarker } = require("./audio-meter.cjs");
 
 module.exports = async function verifyEvidence({
@@ -161,7 +167,7 @@ module.exports = async function verifyEvidence({
   await click(review, "保存复盘");
   await visible(review, "归属已保存");
   assert.deepEqual((await detail(id)).reports, [v1]);
-  await click(p, "重新评分");
+  await rerunOpening(p);
   await wait(() => state.scores.length === 2, "after confirmation");
   const rerun = state.scores[1];
   assert.deepEqual(rerun.turns, firstRequest.turns);
@@ -195,7 +201,7 @@ module.exports = async function verifyEvidence({
   await select.selectOption("2");
   await review.locator("mark").waitFor({ state: "detached" });
   await select.selectOption("1");
-  await click(p, "重新评分");
+  await rerunOpening(p);
   await wait(() => state.scores.length === 3, "fabricated quotation");
   state.scores[2].release({
     ...result(99),
