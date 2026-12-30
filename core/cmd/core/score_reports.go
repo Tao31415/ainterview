@@ -9,13 +9,14 @@ import (
 // Deliberately independent of the mutable practice and scoring job. The
 // compatibility score stays unchanged for older clients and socket events.
 type reportResponse struct {
-	SessionID        string            `json:"session_id"`
-	Version          int               `json:"version"`
-	CreatedAt        int64             `json:"created_at"`
-	Overall          float64           `json:"overall"`
-	Model            *string           `json:"model"`
-	Dimensions       []reportDimension `json:"dimensions"`
-	AnswerMessageIDs []int64           `json:"answer_message_ids"`
+	Feedback         *storage.QuestionFeedback `json:"feedback"`
+	SessionID        string                    `json:"session_id"`
+	Version          int                       `json:"version"`
+	CreatedAt        int64                     `json:"created_at"`
+	Overall          float64                   `json:"overall"`
+	Model            *string                   `json:"model"`
+	Dimensions       []reportDimension         `json:"dimensions"`
+	AnswerMessageIDs []int64                   `json:"answer_message_ids"`
 }
 
 type reportDimension struct {
@@ -39,6 +40,7 @@ func reportResponses(scores []storage.Score) (*scoreResponse, []reportResponse) 
 	}
 	for _, sc := range scores {
 		r := reportResponse{
+			Feedback:         sc.Basis.Feedback,
 			SessionID:        sc.SessionID,
 			Version:          sc.Version,
 			CreatedAt:        sc.CreatedAt.UnixMilli(),

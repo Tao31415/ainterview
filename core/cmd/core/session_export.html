@@ -23,6 +23,8 @@
     article p { margin: 4px 0 }
     aside { margin: 0 0 16px; padding-left: 14px; border-left: 3px solid #ce9b36; color: #764f10 }
     audio { display: block; margin: 10px 0; width: 100%; max-width: 420px; height: 40px }
+    article:target { background: #fff5da; outline: 3px solid #ce9b36; scroll-margin: 16px }
+    .feedback { border-left: 3px solid #126b60; padding-left: 12px }
     @media print { body { background: white } article { break-inside: avoid } audio { display: none } }
   </style>
 </head>
@@ -43,7 +45,27 @@
     <p>{{.Name}} · {{.Score}}</p>
     <small class="criterion">权重 {{if .Weight}}{{.Weight}}{{else}}未知{{end}} · 标准 {{if .Criteria}}{{.Criteria}}{{else}}未知{{end}}</small>
     {{else}}<small>未记录维度分</small>{{end}}
-    <small>引用原句未知。{{if .AnswerMessageIDs}}包内送评发言{{range .AnswerMessageIDs}} <a href="#answer-{{.}}">第 {{.}} 号</a>{{end}}{{else if eq .AnswerMessageIDs nil}}送评发言未知。{{else}}包内没有对应的送评发言。{{end}}</small>
+    {{with .Feedback}}
+    <h2>逐题评价</h2>
+    {{if .PendingCount}}<small>评分时有 {{.PendingCount}} 段发言归属待确认，仅用于整场评分。</small>{{end}}
+    {{range .Questions}}
+    <article class="feedback">
+      <b>{{if eq .Kind "followup"}}追问{{else if eq .State "pending_question"}}待确认题面{{else}}面试题{{end}}</b>
+      <p>{{.Text}}</p>
+      {{if eq .State "pending_question"}}<small>题面待确认，暂不评分。</small>
+      {{else if eq .State "pending_answer"}}<small>回答归属待确认，暂不评分。</small>
+      {{else if eq .State "unanswered"}}<small>未回答，不计分。</small>
+      {{else if eq .State "no_rubric"}}<small>未设置评分维度，仅评总分。</small>{{end}}
+      {{range .Dimensions}}
+      <p><strong>{{.Name}} · {{if eq .Status "scored"}}{{.Score}} 分{{else if eq .Status "not_applicable"}}不适用{{else}}证据不足{{end}}</strong></p>
+      {{if .MessageID}}<p><a href="#answer-{{.MessageID}}">「{{.Quote}}」 · 发言 {{.MessageID}}</a></p>{{end}}
+      <p>理由 · {{.Reason}}</p>
+      {{if .Suggestion}}<p>下次尝试 · {{.Suggestion}}</p>{{end}}
+      {{end}}
+    </article>
+    {{else}}<small>评分时没有可核对的题面。</small>{{end}}
+    {{else}}<small>逐题评价未收录，引用原句未知。</small>{{end}}
+    <small>{{if .AnswerMessageIDs}}包内送评发言{{range .AnswerMessageIDs}} <a href="#answer-{{.}}">第 {{.}} 号</a>{{end}}{{else if eq .AnswerMessageIDs nil}}送评发言未知。{{else}}包内没有对应的送评发言。{{end}}</small>
   </section>
   {{end}}
   {{if .Notices}}<aside>{{range .Notices}}<p>{{.}}</p>{{end}}</aside>{{end}}

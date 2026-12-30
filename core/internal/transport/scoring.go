@@ -63,11 +63,11 @@ func (s *Server) handleScoring(ctx context.Context, v *voicePipeline, env Envelo
 		reject("score_request", "无法读取本场回答，请检查本机存储后重试。")
 		return
 	}
-	if rerun != nil && !storage.HasAnswer(msgs) {
+	attempt, conditions, err := s.store.StartScoring(id, int(previous), rerun)
+	if errors.Is(err, storage.ErrNoAnswers) {
 		reject("no_answers", "没有可评分的回答。")
 		return
 	}
-	attempt, conditions, err := s.store.StartScoring(id, int(previous), rerun)
 	if err != nil {
 		reject("score_request", "无法开始评分，请核对本场最新状态后重试。")
 		return
@@ -85,12 +85,12 @@ func (s *Server) handleScoring(ctx context.Context, v *voicePipeline, env Envelo
 			storage.ScoreState
 		}{SessionRef{id}, storage.ScoreState{Status: storage.ScoreRunning, Attempt: attempt}}, "")
 	}
-	s.startScoring(id, msgs, attempt, scorer)
+	s.startScoring(id, msgs, attempt, scorer, conditions.Scope)
 }
 
 // Scoring outlives the requesting connection but only updates its own session.
 // Called with transitions held, before deletion can invalidate the job.
-func (s *Server) startScoring(id string, msgs []storage.Message, attempt int, scorer *analysis.Scorer) {
+func (s *Server) startScoring(id string, msgs []storage.Message, attempt int, scorer *analysis.Scorer, scope *storage.ScoringScope) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	if s.scoring == nil {
 		s.scoring = make(map[string]context.CancelFunc)
@@ -98,7 +98,7 @@ func (s *Server) startScoring(id string, msgs []storage.Message, attempt int, sc
 	s.scoring[id] = cancel
 	go func() {
 		defer cancel()
-		score, err := scorer.Score(ctx, id, msgs)
+		score, err := scorer.Score(ctx, id, msgs, scope)
 		if err == nil {
 			err = ctx.Err()
 		}
@@ -106,7 +106,7 @@ func (s *Server) startScoring(id string, msgs []storage.Message, attempt int, sc
 		if err != nil {
 			failure = model.FailureMessage(err)
 			if errors.Is(err, analysis.ErrInvalidScore) {
-				failure = "评分结果无效，请检查总分、维度名称和各项分数后重试。"
+				failure = "评分结果无效，请检查分数、维度和逐题原句依据后重试。"
 			}
 		} else {
 			score.CreatedAt = time.Now()

@@ -11,6 +11,7 @@ import (
 // copy a provider URL, route fingerprint, credential or the current practice.
 // A nil slice means the original input references were not recorded.
 type ReportBasis struct {
+	Feedback         *QuestionFeedback `json:"feedback,omitempty"`
 	Model            string            `json:"model"`
 	Rubric           []ReportCriterion `json:"rubric"`
 	AnswerMessageIDs []int64           `json:"answer_message_ids"`

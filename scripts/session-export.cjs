@@ -223,7 +223,7 @@ module.exports = async function verifyExport({
     );
     await visible(offline, "总分 81");
     assert.deepEqual(
-      await offline.locator("article p").allTextContents(),
+      await offline.locator('article[id^="answer-"] p').allTextContents(),
       answers.map((a) => a.text),
     );
     assert.equal(await offline.locator("audio").count(), 2);

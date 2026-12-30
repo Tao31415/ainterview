@@ -1,4 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import {
+  type Citation,
+  type Feedback,
+  QuestionFeedback,
+} from "./QuestionFeedback";
 import type { ReviewMessage } from "./ReviewPanel";
 
 export type ScoreReport = {
@@ -14,20 +19,25 @@ export type ScoreReport = {
     criteria: string | null;
   }[];
   answer_message_ids: number[] | null;
+  feedback: Feedback | null;
 };
 
 export function ReportBody({
   report,
   messages,
   previous,
+  reviewVersion,
+  locate,
 }: {
   report: ScoreReport;
   messages?: ReviewMessage[];
+  reviewVersion?: number;
+  locate?: (target?: Citation) => void;
   previous?: boolean;
 }) {
   const ids = report.answer_message_ids;
   const answers = new Map(
-    messages?.filter((m) => m.role === "user").map((m) => [m.id, m.text]),
+    messages?.filter((m) => m.role === "user").map((m) => [m.id, m]),
   );
   return (
     <div className="report-body" data-version={report.version}>
@@ -73,7 +83,7 @@ export function ReportBody({
                 <p key={id}>
                   <small>发言 {id}</small>
                   <br />
-                  {answers.get(id) ?? "原文不可用"}
+                  {answers.get(id)?.text ?? "原文不可用"}
                 </p>
               ))}
             </details>
@@ -84,8 +94,19 @@ export function ReportBody({
                 : "没有可列出的送评发言。"}
             </p>
           )}
-          <p className="note">本版记录了送评范围，评分引用的具体原句未知。</p>
+          {!report.feedback && (
+            <p className="note">本版未收录逐题评价，引用原句未知。</p>
+          )}
         </>
+      )}
+      {report.feedback && (
+        <QuestionFeedback
+          version={report.version}
+          feedback={report.feedback}
+          reviewVersion={reviewVersion}
+          locate={locate}
+          answers={answers}
+        />
       )}
     </div>
   );
@@ -97,14 +118,22 @@ export function ScoreReports({
   reports,
   messages,
   previous,
+  reviewVersion,
+  locate,
 }: {
   reports: ScoreReport[];
   messages: ReviewMessage[];
   previous: boolean;
+  reviewVersion?: number;
+  locate?: (target?: Citation) => void;
 }) {
   const [selected, setSelected] = useState<number>();
   const latest = reports[0];
   const report = reports.find((r) => r.version === selected) ?? latest;
+  const version = report?.version;
+  useEffect(() => {
+    if (version !== undefined) locate?.();
+  }, [version, locate]);
   if (!report) return null;
   return (
     <div className="score-reports" data-testid="score-reports">
@@ -138,6 +167,8 @@ export function ScoreReports({
         key={report.version}
         report={report}
         messages={messages}
+        locate={locate}
+        reviewVersion={reviewVersion}
         previous={previous && report === latest}
       />
     </div>
