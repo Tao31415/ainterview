@@ -109,6 +109,7 @@ func (app *coreApp) routes(store *storage.Store) http.Handler {
 	mux.HandleFunc("/score", scoreHandler(store))
 	mux.HandleFunc("/sessions", sessionsHandler(store))
 	mux.HandleFunc("/sessions/", sessionDetailHandler(store))
+	mux.HandleFunc("/sessions/{id}/export", sessionExportHandler(store))
 	mux.HandleFunc("/sessions/{id}/review", reviewHandler(store, app.conversation.ReviewChanged))
 	mux.HandleFunc("/sessions/{id}/messages/{mid}/audio", answerAudioHandler(store))
 	mux.HandleFunc("/ws", app.handleWS)

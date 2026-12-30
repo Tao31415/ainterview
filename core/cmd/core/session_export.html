@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; media-src 'self' file:; base-uri 'none'; form-action 'none'">
+  <title>面试复盘 · {{.SessionID}}</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; background: #f4f7f6; color: #18342f; font: 16px/1.65 system-ui, sans-serif; overflow-wrap: anywhere }
+    main { max-width: 780px; margin: auto; padding: 32px 18px 64px }
+    header { border-top: 5px solid #126b60; padding: 20px 0 }
+    h1, h2, p { margin: 0 }
+    h1 { font-size: 1.8rem; letter-spacing: .03em }
+    h2 { font-size: 1.15rem; margin-top: 4px }
+    h2, article p { white-space: pre-wrap }
+    small, footer { display: block; color: #526962; font-size: .86rem }
+    b, a { color: #08695f }
+    header p { margin: 12px 0; font-weight: 600 }
+    section { background: white; padding: 20px; border: 1px solid #d6e4df; border-radius: 12px; margin-bottom: 16px }
+    section > b { font-size: .88rem }
+    article { border-top: 1px solid #d6e4df; margin-top: 14px; padding-top: 14px }
+    article p { margin: 4px 0 }
+    aside { margin: 0 0 16px; padding-left: 14px; border-left: 3px solid #ce9b36; color: #764f10 }
+    audio { display: block; margin: 10px 0; width: 100%; max-width: 420px; height: 40px }
+    @media print { body { background: white } article { break-inside: avoid } audio { display: none } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>面试复盘</h1>
+    <small>会话 {{.SessionID}}</small>
+    <small>{{date .StartedAt}} 至 {{date .EndedAt}}</small>
+    <p>{{.Questions}} 题 · {{.Answers}} 段发言 · {{.Clips}} 段原声</p>
+  </header>
+  {{with .Score}}
+  <section aria-label="面试评分">
+    <b>面试评分</b>
+    <h2>总分 {{.Overall}}</h2>
+    {{range .Dimensions}}<p>{{.Name}} · {{.Score}}</p>{{end}}
+    <small>评分时间 {{date .CreatedAt}}</small>
+  </section>
+  {{end}}
+  {{if .Notices}}<aside>{{range .Notices}}<p>{{.}}</p>{{end}}</aside>{{end}}
+  {{with .Unmarked}}
+  <section>
+    <b>面试官原文 · 未标注题面</b>
+    {{range .}}<article><p>{{.}}</p></article>{{end}}
+  </section>
+  {{end}}
+  {{range .Groups}}
+  <section>
+    <b>{{.Label}}</b>
+    {{if .Text}}<h2>{{.Text}}</h2>{{end}}
+    {{range .Answers}}
+    <article>
+      <small>{{.Source}} · 发言 {{.MessageID}}</small>
+      <p>{{.Text}}</p>
+      {{if .Note}}<small>{{.Note}}</small>{{end}}
+      {{if .File}}
+      <audio controls preload="none" aria-label="发言 {{.MessageID}} 原声" src="{{.File}}"></audio>
+      <small><a href="{{.File}}">{{.File}}</a> · {{duration .Range}} 秒 · {{.Range.SampleRate}} Hz</small>
+      <small>采样点 [{{.Range.Start}}, {{.Range.End}})</small>
+      {{end}}
+    </article>
+    {{else}}<small>暂无已归属的回答。</small>{{end}}
+  </section>
+  {{end}}
+  <footer>请将整包解压后打开 index.html。保留 audio 目录和文件名，便可离线回听。资料仅反映导出时已保存的内容，请妥善保管。</footer>
+</main>
+</body>
+</html>

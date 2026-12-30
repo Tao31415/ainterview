@@ -72,8 +72,14 @@ func (s *Store) loadCheckpoint(id string) error {
 func (s *Store) InterruptedFinalization() *Checkpoint { return s.interrupted }
 
 func (s *Store) Finalization(id string) (*Finalization, error) {
+	return readFinalization(s.db, id)
+}
+
+func readFinalization(q interface {
+	QueryRow(string, ...any) *sql.Row
+}, id string) (*Finalization, error) {
 	var raw string
-	err := s.db.QueryRow("SELECT progress FROM finalizations WHERE session_id = ?", id).Scan(&raw)
+	err := q.QueryRow("SELECT progress FROM finalizations WHERE session_id = ?", id).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
