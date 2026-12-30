@@ -18,8 +18,8 @@ const {
 } = require("./browser-fixture.cjs");
 const { provider, simulatedDevices } = require("./verify-m1.cjs");
 
-async function verify(mode, browser, binary, home) {
-  const service = provider();
+async function verify(mode, browser, binary, home, previous) {
+  const service = provider({ detailedScores: Boolean(previous) });
   const host = "127.0.0.1";
   const number = await port();
   const url = `http://${host}:${number}/`;
@@ -33,12 +33,16 @@ async function verify(mode, browser, binary, home) {
     p.on("pageerror", (error) => errors.push(error.message)),
   );
   // The app has no access to a development PATH, config overrides or provider credentials.
-  function launch() {
-    const child = spawn(binary, ["--no-browser", "--port", String(number)], {
-      cwd: home,
-      env: { HOME: home, PATH: "/nonexistent" },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+  function launch(executable = binary) {
+    const child = spawn(
+      executable,
+      ["--no-browser", "--port", String(number)],
+      {
+        cwd: home,
+        env: { HOME: home, PATH: "/nonexistent" },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
     const run = { child, out: "", error: "", exit: once(child, "exit") };
     child.stdout.on("data", (s) => {
       run.out += s;
@@ -66,6 +70,25 @@ async function verify(mode, browser, binary, home) {
   };
   const conflict = http.createServer((_, res) => res.end("ok"));
   try {
+    if (previous) {
+      service.server.listen(0, host);
+      await once(service.server, "listening");
+      await require("./macos-upgrade.cjs")({
+        mode,
+        home,
+        previous,
+        address,
+        url,
+        service,
+        ctx,
+        launch,
+        stop,
+        ready,
+        exitCode,
+      });
+      assert.deepEqual(errors, []);
+      return;
+    }
     conflict.listen(number, host);
     await once(conflict, "listening");
     const rejected = launch();
@@ -153,7 +176,10 @@ async function verify(mode, browser, binary, home) {
     await observer.close();
     await page.close();
     await stop(owners[0]);
-    const profile = path.join(home, "Library/Application Support/ainterview");
+    const profile = path.join(
+      home,
+      "Library/Application Support/ainterview/current",
+    );
     assert.ok(fs.existsSync(path.join(profile, "ainterview.db")));
     assert.ok(fs.existsSync(path.join(profile, "config.yaml")));
     assert.equal(fs.statSync(profile).mode & 0o077, 0);
@@ -190,6 +216,9 @@ async function verify(mode, browser, binary, home) {
 async function main() {
   const app = path.resolve(process.argv[2] ?? "dist/AI 面试机.app");
   execFileSync("/usr/bin/codesign", ["--verify", "--strict", app]);
+  const previous = process.argv[3] && path.resolve(process.argv[3]);
+  if (previous)
+    execFileSync("/usr/bin/codesign", ["--verify", "--strict", previous]);
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ainterview-macos-"));
   try {
     const installed = path.join(scratch, "安装目录", "AI 面试机.app");
@@ -213,6 +242,17 @@ async function main() {
         const home = path.join(scratch, mode);
         fs.mkdirSync(home);
         await verify(mode, browser, binary, home);
+        if (previous) {
+          const upgradeHome = path.join(scratch, `${mode}-upgrade`);
+          fs.mkdirSync(upgradeHome);
+          await verify(
+            mode,
+            browser,
+            binary,
+            upgradeHome,
+            path.join(previous, "Contents/MacOS/ainterview"),
+          );
+        }
       }
     } finally {
       await browser.close();

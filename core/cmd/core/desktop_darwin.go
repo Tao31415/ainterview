@@ -14,12 +14,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Tao31415/ainterview/core/internal/config"
 	"github.com/google/uuid"
 )
 
 // Increment when the packaged UI and Core can no longer be reused together.
-const desktopProtocol = "1"
+const desktopProtocol = "2"
 
 // A nil closer means another instance owns the server. Claim the listener
 // before touching SQLite, including practice imports and recovery of sessions.
@@ -62,14 +61,15 @@ func launchDesktop(ctx context.Context, addr, dir string, assets fs.FS) (func(),
 	if _, err := lock.WriteString(instance); err != nil {
 		return nil, storageError
 	}
-	configPath := filepath.Join(dir, "config.yaml")
-	cfg, err := config.Load(configPath)
-	if errors.Is(err, os.ErrNotExist) {
-		cfg = config.Default()
-	} else if err != nil {
-		return nil, errors.New("无法读取 config.yaml。请检查应用数据目录中的配置格式和权限，修复后重新打开应用。")
+	profile, err := desktopProfile(ctx, dir)
+	if err != nil {
+		return nil, err
 	}
-	api, closeStore, err := openCore(cfg, configPath, dir)
+	cfg, err := desktopConfig(profile)
+	if err != nil {
+		return nil, err
+	}
+	api, closeStore, err := openCore(cfg, filepath.Join(profile, "config.yaml"), profile)
 	if err != nil {
 		return nil, storageError
 	}
@@ -155,7 +155,7 @@ func checkDesktop(ctx context.Context, addr, lockPath string) error {
 }
 
 func desktopTimeout(addr string) error {
-	return fmt.Errorf("等待本机端口 %s 的 Core 启动超时。请检查磁盘空间及端口占用，稍后重新打开应用。", addr)
+	return fmt.Errorf("等待本机端口 %s 的 Core 启动超时。如正在升级，请保留原资料。检查磁盘空间及端口占用后重新打开应用。", addr)
 }
 
 func openBrowser(ctx context.Context, address string, open func(context.Context, string) error) error {

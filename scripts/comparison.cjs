@@ -22,6 +22,7 @@ module.exports = async function verifyComparison({
   gate,
   microphone,
   result,
+  upgrade,
 }) {
   const dialog = p.getByRole("dialog");
   const report = p.getByTestId("score-reports");
@@ -171,6 +172,7 @@ module.exports = async function verifyComparison({
   assert.equal((await detail(child)).retake.report_version, 1);
   assert.deepEqual(await detail(child), initial);
   await close();
+  if (upgrade) return upgrade({ source, child, score, speak });
   if (process.argv.includes("--retake-deletion")) {
     return require("./retake-deletion.cjs")({
       p,
