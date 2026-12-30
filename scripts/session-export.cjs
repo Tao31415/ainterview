@@ -64,7 +64,7 @@ module.exports = async function verifyExport({
     for (const marker of [
       "original interviewer",
       "original question",
-      "original criteria",
+      "endpoint",
       "api_key",
       "practice_config",
       "127.0.0.1",
@@ -76,6 +76,14 @@ module.exports = async function verifyExport({
         !(index + raw).includes(marker),
         "unrelated material in download",
       );
+    }
+    const current = await detail(sid);
+    assert.deepEqual(manifest.reports, current.reports);
+    if (manifest.reports.length) {
+      assert.ok(index.includes("original criteria"));
+      assert.equal(manifest.reports[0].model, "original");
+    } else {
+      assert.ok(!(index + raw).includes("original criteria"));
     }
     return { folder, manifest, read, index };
   }

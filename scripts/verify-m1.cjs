@@ -768,6 +768,20 @@ async function verify({
     overall: n,
     dimensions: [{ name: "depth", score: n }],
   });
+  if (process.argv.includes("--reports")) {
+    return require("./score-reports.cjs").verifyReports({
+      p,
+      mode,
+      state,
+      history,
+      detail,
+      row,
+      restart,
+      dataDir,
+      answer,
+      result,
+    });
+  }
   const audio = process.argv.includes("--answer-audio");
   const exporting =
     process.argv.includes("--export") || process.argv.includes("--deletion");
@@ -1061,6 +1075,9 @@ runBrowser({
   provider,
   devices: simulatedDevices,
   run: verify,
+  seed: process.argv.includes("--reports")
+    ? require("./score-reports.cjs").seed
+    : undefined,
   playback: process.argv.includes("--sentences") ? "sentence" : "whole",
 }).catch((e) => {
   console.error(e);

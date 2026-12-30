@@ -95,6 +95,7 @@ async function exercise(browser, scratch, mode, suite) {
   const url = `http://${host}:${uiPort}/?audio=${mode}`;
   const dir = path.join(scratch, mode);
   fs.mkdirSync(dir);
+  suite.seed?.(dir);
   const env = {
     HOME: process.env.HOME,
     PATH: process.env.PATH,
