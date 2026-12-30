@@ -209,6 +209,33 @@ module.exports = async function verifyDelivery({
   await open();
   assert.deepEqual(await read(B.id), B.measured);
   assert.deepEqual((await detail(B.id)).reports, B.reports);
+  // A saved non-answer changes the coverage of the open panel without
+  // rerunning content scoring or rewriting the original report.
+  const review = p.getByTestId("review");
+  const [first, second] = B.measured.segments;
+  await review.getByRole("button", { name: /^待确认/ }).click();
+  await review
+    .getByLabel(`回答归属 ${first.message_id}`)
+    .selectOption("ignored");
+  await visible(panel, "计入 2 / 2");
+  await click(review, "保存复盘");
+  await visible(review, "归属已保存");
+  await visible(segment(first.message_id), "已标为非回答");
+  await visible(panel, "计入 1 / 2");
+  assert.deepEqual((await read(B.id)).total, second.metrics);
+  assert.deepEqual((await detail(B.id)).reports, B.reports);
+  assert.equal(state.scores.length, 2);
+  await p.route(
+    `**/sessions/${B.id}/delivery`,
+    (route) => route.fulfill({ status: 500 }),
+    { times: 1 },
+  );
+  await click(panel, "重新测量");
+  await visible(panel, "暂时无法核对");
+  await visible(report, "总分：86.0");
+  assert.equal(await panel.locator(".delivery-total").count(), 0);
+  await click(panel, "重试分析");
+  await visible(panel, "计入 1 / 2");
   await click(p, "关闭历史详情");
   await p.reload();
   await check(p, "llm");
