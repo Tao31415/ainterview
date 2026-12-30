@@ -69,7 +69,8 @@ function provider() {
       return;
     }
     if (req.url !== "/v1/chat/completions") return res.writeHead(404).end();
-    const { messages, model } = JSON.parse(body);
+    const request = JSON.parse(body);
+    const { messages, model } = request;
     const system = messages[0].content;
     const turns = messages.slice(1).map((m) => m.content);
     let content = "OK";
@@ -79,7 +80,7 @@ function provider() {
       const index = system.includes(marker)
         ? JSON.parse(system.slice(system.lastIndexOf(marker) + marker.length))
         : undefined;
-      state.scores.push({ model, turns, system, index, ...result });
+      state.scores.push({ model, turns, system, index, request, ...result });
       const score = await result.promise;
       // Existing aggregate scenarios explicitly decline per-question judgments.
       // The evidence scenario exercises the raw response, including omissions.
@@ -183,14 +184,14 @@ function simulatedDevices() {
     const dest = audio.createMediaStreamDestination();
     const osc = audio.createOscillator();
     const gain = audio.createGain();
-    // Mark both sides of a 200 ms pause on the microphone sample clock.
-    window.markedAnswer = (frequency) => {
+    // Mark both sides of a configurable pause on the microphone sample clock.
+    window.markedAnswer = (frequency, pause = 0.2) => {
       const t = audio.currentTime + 0.04;
       osc.frequency.value = frequency;
       gain.gain.setValueAtTime(0.3, t);
       gain.gain.setValueAtTime(0, t + 0.4);
-      gain.gain.setValueAtTime(0.3, t + 0.6);
-      gain.gain.setValueAtTime(0, t + 1);
+      gain.gain.setValueAtTime(0.3, t + 0.4 + pause);
+      gain.gain.setValueAtTime(0, t + 0.8 + pause);
     };
     window.speak = () => {
       gain.gain.value = 0.3;
@@ -786,6 +787,21 @@ async function verify({
     overall: n,
     dimensions: [{ name: "depth", score: n }],
   });
+  if (process.argv.includes("--delivery")) {
+    return require("./delivery.cjs")({
+      p,
+      mode,
+      state,
+      history,
+      detail,
+      row,
+      restart,
+      dataDir,
+      gate,
+      microphone,
+      result,
+    });
+  }
   if (process.argv.includes("--evidence")) {
     return require("./question-evidence.cjs")({
       p,
