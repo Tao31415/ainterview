@@ -709,3 +709,55 @@ summary::marker {
 .export-notice {
   color: #874b10;
 }
+
+.deletion {
+  margin-top: 16px;
+  padding: 4px 0;
+  border-top: 1px solid var(--border);
+}
+.deletion .review-actions {
+  margin-bottom: 0;
+}
+.deletion-dialog {
+  box-sizing: border-box;
+  width: min(460px, 94vw);
+  max-height: 90dvh;
+  padding: 20px;
+  border: none;
+  border-radius: 16px;
+  color: inherit;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.deletion-dialog h3 {
+  margin: 0;
+  font-size: 18px;
+}
+.deletion-dialog::backdrop {
+  background: #0a252c66;
+}
+.deletion-dialog .review-actions {
+  justify-content: flex-end;
+}
+.deletion-warning,
+.cleanup {
+  padding: 10px 12px;
+  border-left: 3px solid #b77713;
+  color: #71490b;
+  background: #fff7e6;
+}
+.cleanup {
+  margin: 12px 0;
+  font-size: 14px;
+}
+button.danger-link:enabled {
+  color: #9c3524;
+}
+button.danger:enabled {
+  color: white;
+  background: #a43925;
+  border-color: #a43925;
+}
+button.danger:enabled:hover {
+  background: #842d1d;
+}

@@ -15,6 +15,7 @@ import { ConfigPanel } from "./ConfigPanel";
 import { FinalizationNotice } from "./FinalizationNotice";
 import { Readiness, deviceError, useReadiness } from "./Readiness";
 import { ScorePanel, useScoreUpdates } from "./ScorePanel";
+import type { Cleanup } from "./SessionDeletion";
 import { openingLabel, openingPlayer } from "./opening";
 
 import { replyLabel, replyPlayer } from "./reply";
@@ -363,9 +364,39 @@ export default function App() {
     scores.update();
   }
 
+  function onDeleted(item: Cleanup) {
+    const id = item.session_id;
+    if (item.scope === "session") {
+      setEvents((old) =>
+        old.filter(
+          (env) =>
+            (env.data as { session_id?: string } | undefined)?.session_id !==
+            id,
+        ),
+      );
+      setEndedId((old) => (old === id ? "" : old));
+      if (sessionRef.current === id) {
+        sessionRef.current = "";
+        setTranscript([]);
+        setFinalization(undefined);
+        setOpening(undefined);
+        openingRef.current = undefined;
+        setSessionPractice("");
+        setBudgetError(null);
+        setAudioError(null);
+        setEvents([]);
+      }
+    }
+    scores.deleted(item);
+  }
+
   // Process control and binary frames in arrival order. React may batch the
   // render, so the session and playback gates must change synchronously.
   function receiveEvent(env: Envelope) {
+    if (env.type === "session.deleted") {
+      onDeleted(env.data as Cleanup);
+      return;
+    }
     if (env.type === "hello") {
       framed.current =
         (env.data as { reply_audio?: number } | undefined)?.reply_audio === 1;
@@ -786,6 +817,7 @@ export default function App() {
             </div>
           </section>
           <ScorePanel
+            onDeleted={onDeleted}
             audioBusy={
               micOn ||
               occupied ||
