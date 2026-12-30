@@ -4,6 +4,7 @@ import { useAnswerPlayback } from "./AnswerAudio";
 import { DeliveryPanel } from "./DeliveryPanel";
 import { FinalizationNotice } from "./FinalizationNotice";
 import type { Citation } from "./QuestionFeedback";
+import { Rescore } from "./Rescore";
 import { type Review, type ReviewMessage, ReviewPanel } from "./ReviewPanel";
 import { type ScoreReport, ScoreReports } from "./ScoreReports";
 import {
@@ -224,7 +225,10 @@ export function ScorePanel({
     }
   }, [current, selectedId]);
   const failed = current?.score_status === "failed";
-  const canRerun = current?.score_status === "success" && id === endedId;
+  const hasAnswers = current?.review?.answers.some(
+    (a) => a.state === "assigned" || a.state === "pending",
+  );
+  const endedAt = history.find((s) => s.session_id === id)?.ended_at;
 
   return (
     <section className="panel">
@@ -302,7 +306,7 @@ export function ScorePanel({
             {selectedId || current.finalization?.missing?.length ? (
               <FinalizationNotice info={current.finalization} />
             ) : null}
-            {current.score_status === "skipped" && (
+            {current.score_status === "skipped" && !hasAnswers && (
               <p data-testid="score-empty">没有有效回答，无需评分。</p>
             )}
             {failed && (
@@ -318,14 +322,14 @@ export function ScorePanel({
               messages={current.messages}
               previous={current.score_status !== "success"}
             />
-            {(failed || canRerun) && (
+            {failed && (
               <div className="actions">
                 <button
                   type="button"
                   disabled={!connected}
                   onClick={() =>
                     send({
-                      type: failed ? "score.retry" : "score.rerun",
+                      type: "score.retry",
                       data: {
                         session_id: id,
                         score_attempt: current.score_attempt,
@@ -333,14 +337,10 @@ export function ScorePanel({
                     })
                   }
                 >
-                  {failed ? "重试评分" : "重新评分"}
+                  重试评分
                 </button>
                 <span className="hint">
-                  {failed
-                    ? "沿用失败时的模型、维度和发言归属。之后标为非回答的发言也可能再次发送。"
-                    : current.practice_config
-                      ? "使用当前模型和本场开场维度，成功后新增一版报告"
-                      : "使用当前模型和首版配置中的维度，成功后新增一版报告"}
+                  沿用失败时的模型、维度和发言归属。之后标为非回答的发言也可能再次发送。
                 </span>
               </div>
             )}
@@ -366,13 +366,31 @@ export function ScorePanel({
                   review={current.review}
                   scoring={current.score_status === "scoring"}
                   recordingDeleted={!!current.recording_deleted}
-                  endedAt={history.find((s) => s.session_id === id)?.ended_at}
+                  endedAt={endedAt}
                   deleting={deleting}
                   submit={submit}
                 />
               )}
             {current.review ? (
               <ReviewPanel
+                rescore={
+                  current.score_status !== "scoring" &&
+                  (current.score_status !== "skipped" || hasAnswers) && (
+                    <Rescore
+                      key={`${current.review.version}-${current.score_attempt ?? 0}`}
+                      id={id}
+                      attempt={current.score_attempt ?? 0}
+                      review={current.review}
+                      messages={current.messages}
+                      endedAt={endedAt}
+                      practiceId={current.practice_config?.id}
+                      failed={failed}
+                      connected={connected}
+                      stop={player.stop}
+                      send={send}
+                    />
+                  )
+                }
                 locator={locator}
                 key={id}
                 recordingDeleted={!!current.recording_deleted}
