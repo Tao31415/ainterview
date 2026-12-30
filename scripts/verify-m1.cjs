@@ -75,8 +75,26 @@ function provider() {
     let content = "OK";
     if (system.includes("evaluator")) {
       const result = gate();
-      state.scores.push({ model, turns, system, ...result });
-      content = JSON.stringify(await result.promise);
+      const marker = "## Question index\n";
+      const index = system.includes(marker)
+        ? JSON.parse(system.slice(system.lastIndexOf(marker) + marker.length))
+        : undefined;
+      state.scores.push({ model, turns, system, index, ...result });
+      const score = await result.promise;
+      // Existing aggregate scenarios explicitly decline per-question judgments.
+      // The evidence scenario exercises the raw response, including omissions.
+      if (index && !process.argv.includes("--evidence")) {
+        const evaluations = index.questions.flatMap((q) =>
+          (score.dimensions ?? []).map(({ name }) => ({
+            session_id: index.session_id,
+            question_id: q.question_id,
+            name,
+            status: "insufficient_evidence",
+            reason: "模拟服务仅提供整场分数。",
+          })),
+        );
+        content = JSON.stringify({ ...score, evaluations });
+      } else content = JSON.stringify(score);
     } else if (!turns.length) {
       const index = state.openings.length + 1;
       content = state.emptyOpening
@@ -768,6 +786,21 @@ async function verify({
     overall: n,
     dimensions: [{ name: "depth", score: n }],
   });
+  if (process.argv.includes("--evidence")) {
+    return require("./question-evidence.cjs")({
+      p,
+      mode,
+      state,
+      history,
+      detail,
+      row,
+      restart,
+      dataDir,
+      gate,
+      microphone,
+      result,
+    });
+  }
   if (process.argv.includes("--reports")) {
     return require("./score-reports.cjs").verifyReports({
       p,
