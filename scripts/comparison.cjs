@@ -13,6 +13,8 @@ const { meter, observe, verifyMarker } = require("./audio-meter.cjs");
 module.exports = async function verifyComparison({
   p,
   mode,
+  history,
+  dataDir,
   state,
   detail,
   row,
@@ -169,6 +171,22 @@ module.exports = async function verifyComparison({
   assert.equal((await detail(child)).retake.report_version, 1);
   assert.deepEqual(await detail(child), initial);
   await close();
+  if (process.argv.includes("--retake-deletion")) {
+    return require("./retake-deletion.cjs")({
+      p,
+      mode,
+      history,
+      detail,
+      row,
+      restart,
+      dataDir,
+      gate,
+      source,
+      child,
+      speak,
+      score,
+    });
+  }
   const practice = p.getByTestId("practice-config");
   await practice.getByPlaceholder("评分标准").fill("新的取舍要求");
   await savePractice(p, "PUT");
