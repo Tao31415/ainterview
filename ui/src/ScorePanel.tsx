@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useAnswerPlayback } from "./AnswerAudio";
 import { FinalizationNotice } from "./FinalizationNotice";
 import { type Review, type ReviewMessage, ReviewPanel } from "./ReviewPanel";
+import { type ScoreReport, ScoreReports } from "./ScoreReports";
 import {
   type Cleanup,
   SessionDeletion,
@@ -30,11 +31,7 @@ interface SessionDetail extends ScoreState {
   finalization?: Finalization;
   practice_config: PracticeConfig | null;
   messages: ReviewMessage[];
-  score: {
-    overall: number;
-    dimensions: { name: string; score: number }[];
-    created_at: number;
-  } | null;
+  reports: ScoreReport[];
 }
 
 async function queryHistory<T>(path: string, signal: AbortSignal): Promise<T> {
@@ -219,7 +216,6 @@ export function ScorePanel({
       // Site storage may be unavailable.
     }
   }, [current, selectedId]);
-  const score = current?.score;
   const failed = current?.score_status === "failed";
   const canRerun = current?.score_status === "success" && id === endedId;
 
@@ -307,27 +303,12 @@ export function ScorePanel({
                 {current.score_error}
               </p>
             )}
-            {score && (
-              <>
-                <p className="score-overall" data-testid="score-overall">
-                  {current.score_status !== "success" && "上次有效"}总分：
-                  {score.overall.toFixed(1)}
-                </p>
-                {score.dimensions.length > 0 && (
-                  <ul className="score-dimensions">
-                    {score.dimensions.map((dimension) => (
-                      <li key={dimension.name} className="score-row">
-                        <span>{dimension.name}</span>
-                        <span>{dimension.score.toFixed(1)}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                <p className="note">
-                  评分时间 {new Date(score.created_at).toLocaleString()}
-                </p>
-              </>
-            )}
+            <ScoreReports
+              key={`reports-${id}`}
+              reports={current.reports}
+              messages={current.messages}
+              previous={current.score_status !== "success"}
+            />
             {(failed || canRerun) && (
               <div className="actions">
                 <button
@@ -349,8 +330,8 @@ export function ScorePanel({
                   {failed
                     ? "沿用本次评分的模型和维度"
                     : current.practice_config
-                      ? "使用当前模型和本场开场维度，成功后替换本场分数"
-                      : "使用当前模型和首版配置中的维度，成功后替换本场分数"}
+                      ? "使用当前模型和本场开场维度，成功后新增一版报告"
+                      : "使用当前模型和首版配置中的维度，成功后新增一版报告"}
                 </span>
               </div>
             )}
@@ -458,11 +439,15 @@ export function ScorePanel({
                     {item.practice_config?.name ?? "配置未知"}
                   </span>
                   <span data-status={item.score_status}>
-                    {item.scored &&
-                    item.overall != null &&
-                    item.score_status === "success"
-                      ? `总分 ${item.overall.toFixed(1)}`
-                      : statusLabel(item)}
+                    {item.scored && item.overall != null ? (
+                      <>
+                        {item.score_status !== "success" &&
+                          `${statusLabel(item)} · 上次有效`}
+                        总分 {item.overall.toFixed(1)}
+                      </>
+                    ) : (
+                      statusLabel(item)
+                    )}
                   </span>
                 </button>
               </li>

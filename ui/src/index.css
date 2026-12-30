@@ -332,7 +332,7 @@ summary::marker {
   display: flex;
   justify-content: space-between;
   padding: 0.25rem 0;
-  border-bottom: 1px solid #e5e7eb;
+  gap: 12px;
 }
 
 .history-list,
@@ -674,14 +674,51 @@ summary::marker {
   color: var(--brand);
   font-size: 16px;
 }
-.export-score {
-  display: flex;
-  align-items: baseline;
-  gap: 2px 14px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
+.score-reports {
+  margin: 14px 0;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #f8fbfb;
+  overflow-wrap: anywhere;
 }
-.export-score .note {
+.report-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.report-heading select {
+  margin: 0;
+  width: auto;
+  max-width: 100%;
+  background: white;
+}
+.report-heading span,
+.report-body summary {
+  color: var(--brand);
+  font-size: 14px;
+}
+.report-body summary {
+  cursor: pointer;
+}
+.report-body .score-overall {
+  color: var(--brand);
+  font-variant-numeric: tabular-nums;
+}
+.report-body p {
+  margin: 6px 0;
+}
+.report-body details p,
+.report-criterion {
+  white-space: pre-wrap;
+}
+.score-dimensions li {
+  border-top: 1px solid var(--border);
+  padding: 6px 0;
+}
+.report-body .report-criterion {
   margin: 0;
 }
 .export-group {

@@ -1,0 +1,145 @@
+import { useState } from "react";
+import type { ReviewMessage } from "./ReviewPanel";
+
+export type ScoreReport = {
+  session_id: string;
+  version: number;
+  overall: number;
+  created_at: number;
+  model: string | null;
+  dimensions: {
+    name: string;
+    score: number;
+    weight: number | null;
+    criteria: string | null;
+  }[];
+  answer_message_ids: number[] | null;
+};
+
+export function ReportBody({
+  report,
+  messages,
+  previous,
+}: {
+  report: ScoreReport;
+  messages?: ReviewMessage[];
+  previous?: boolean;
+}) {
+  const ids = report.answer_message_ids;
+  const answers = new Map(
+    messages?.filter((m) => m.role === "user").map((m) => [m.id, m.text]),
+  );
+  return (
+    <div className="report-body" data-version={report.version}>
+      <p className="score-overall" data-testid="score-overall">
+        {messages ? (
+          <>
+            {previous && "上次有效"}总分：{report.overall.toFixed(1)}
+          </>
+        ) : (
+          <>总分 {report.overall}</>
+        )}
+      </p>
+      <p className="note">
+        评分时间 {new Date(report.created_at).toLocaleString()}
+        <br />
+        评分模型 {report.model ?? "未知"}
+      </p>
+      {report.dimensions.length > 0 ? (
+        <ul className="score-dimensions">
+          {report.dimensions.map((d) => (
+            <li key={d.name}>
+              <div className="score-row">
+                <strong>{d.name}</strong>
+                <strong>{messages ? d.score.toFixed(1) : d.score}</strong>
+              </div>
+              <div className="note report-criterion">
+                权重 {d.weight ?? "未知"} · 标准 {d.criteria ?? "未知"}
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="note">未记录维度分</p>
+      )}
+      {ids === null ? (
+        <p className="note">送评发言未知，引用原句未知。</p>
+      ) : (
+        <>
+          {messages && ids.length ? (
+            <details>
+              <summary>查看送评发言（{ids.length} 段）</summary>
+              {ids.map((id) => (
+                <p key={id}>
+                  <small>发言 {id}</small>
+                  <br />
+                  {answers.get(id) ?? "原文不可用"}
+                </p>
+              ))}
+            </details>
+          ) : (
+            <p className="note">
+              {ids.length
+                ? `包内送评发言编号为 ${ids.join("、")}`
+                : "没有可列出的送评发言。"}
+            </p>
+          )}
+          <p className="note">本版记录了送评范围，评分引用的具体原句未知。</p>
+        </>
+      )}
+    </div>
+  );
+}
+
+// The parent keys this view by session. Follow new results unless the reader
+// explicitly chose an earlier report. Never use the current job as a report.
+export function ScoreReports({
+  reports,
+  messages,
+  previous,
+}: {
+  reports: ScoreReport[];
+  messages: ReviewMessage[];
+  previous: boolean;
+}) {
+  const [selected, setSelected] = useState<number>();
+  const latest = reports[0];
+  const report = reports.find((r) => r.version === selected) ?? latest;
+  if (!report) return null;
+  return (
+    <div className="score-reports" data-testid="score-reports">
+      <div className="report-heading">
+        <strong>评分报告</strong>
+        {reports.length > 1 ? (
+          <select
+            aria-label="评分报告版本"
+            value={report.version}
+            onChange={(event) => {
+              const value = Number(event.target.value);
+              setSelected(value === latest.version ? undefined : value);
+            }}
+          >
+            {reports.map((r) => (
+              <option key={r.version} value={r.version}>
+                第 {r.version} 版{r === latest ? " · 最新成功" : ""}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span>第 {report.version} 版 · 最新成功</span>
+        )}
+      </div>
+      {report !== latest && (
+        <p className="note">
+          正在查看历史版本，最新成功报告为第 {latest.version} 版。
+        </p>
+      )}
+      <ReportBody
+        key={report.version}
+        report={report}
+        messages={messages}
+        previous={previous && report === latest}
+      />
+    </div>
+  );
+}
