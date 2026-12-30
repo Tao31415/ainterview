@@ -229,6 +229,8 @@ async function runBrowser(suite) {
   }
 }
 module.exports = {
+  port,
+  prepare,
   runBrowser,
   rerunOpening,
   wait,
