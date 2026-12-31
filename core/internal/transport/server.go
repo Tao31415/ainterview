@@ -87,7 +87,15 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 	s.checkController(ownerID)
 	s.transitions.Lock()
 	snapshot := s.snapshot(ctx, ownerID)
-	if err := writeEnvelope(ctx, conn, Envelope{Type: FrameSessionSnapshot, Data: snapshot}); err != nil {
+	// An HTTP review edit can arrive as soon as the peer sees the snapshot,
+	// before Write returns. Subscribe first, keeping notifications behind
+	// the snapshot on this connection only.
+	v.writeMu.Lock()
+	s.register(v)
+	defer s.unregister(ownerID)
+	err = writeEnvelope(ctx, conn, Envelope{Type: FrameSessionSnapshot, Data: snapshot})
+	v.writeMu.Unlock()
+	if err != nil {
 		s.transitions.Unlock()
 		log.Printf("transport: send snapshot: %v", err)
 		return
@@ -95,9 +103,7 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 	if snapshot.Status == StatusActive && snapshot.Control {
 		v.sessionID = snapshot.SessionID
 	}
-	s.register(v)
 	s.transitions.Unlock()
-	defer s.unregister(ownerID)
 	defer v.disconnect()
 
 	for {
