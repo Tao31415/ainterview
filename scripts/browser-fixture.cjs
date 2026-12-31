@@ -107,6 +107,9 @@ async function exercise(browser, scratch, mode, suite) {
     HOME: process.env.HOME,
     PATH: process.env.PATH,
     TMPDIR: os.tmpdir(),
+    // Trap accidental requests to unconfigured adapters' HTTPS defaults.
+    // Go connects to loopback providers directly.
+    HTTPS_PROXY: `http://${host}:${server.address().port}`,
     CORE_ADDR: addr,
     CORE_TARGET: backend,
     CORE_CONFIG: `${dir}/config.yaml`,
@@ -163,14 +166,14 @@ async function exercise(browser, scratch, mode, suite) {
       p.getByTestId("audio-format"),
       mode === "pcm" ? "PCM" : "Opus",
     );
-    await prepare(
+    await (suite.prepare ?? prepare)(
       p,
       `http://${host}:${server.address().port}/v1`,
       suite.playback,
     );
     const restart = async (onStop) => {
       await stop(core);
-      onStop?.();
+      await onStop?.();
       await visible(p, "重连中");
       startCore();
       await visible(p, "双工通道已连接");
