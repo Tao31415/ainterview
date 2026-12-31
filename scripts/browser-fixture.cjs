@@ -124,6 +124,7 @@ async function exercise(browser, scratch, mode, suite) {
   ctx.setDefaultTimeout(9000);
   await ctx.addInitScript(suite.devices);
   const p = await ctx.newPage();
+  suite.observe?.(p, state);
 
   const history = () => fetch(`${backend}/sessions`).then((r) => r.json());
   const detail = (id) =>
