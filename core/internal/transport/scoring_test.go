@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 	"testing"
@@ -14,6 +15,38 @@ type rejectedSpeech struct{}
 
 func (rejectedSpeech) Transcribe(context.Context, []byte) (string, error) {
 	return "", errors.New("rejected")
+}
+
+func TestTransportRecognitionErrorFollowsGapWrite(t *testing.T) {
+	f := newControlFixture(t)
+	t.Cleanup(f.closeStore)
+	f.asr = rejectedSpeech{}
+	conn, _ := dialControl(t, f.server(t, nil))
+	startTestSession(t, conn)
+
+	// A second writer makes the save attempt observable on the wire.
+	// A client may reconnect immediately on seeing the provider error.
+	db, err := sql.Open("sqlite", f.dir+"/test.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	sendVoice(t, conn, "pcm", 6, 5)
+	save := expectEvent(t, conn, FrameError).Data.(map[string]any)
+	if save["message"] != "暂时无法保存缺失原因，请检查本机存储。" {
+		t.Fatalf("expected a gap write before the recognition error: %+v", save)
+	}
+	if _, err := db.Exec("ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	if failure := expectEvent(t, conn, FrameError).Data.(map[string]any); failure["kind"] != "asr" {
+		t.Fatal(failure)
+	}
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
+	expectEvent(t, conn, FrameSessionIdle)
 }
 
 func TestTransportScoreRemembersMissingSpeechBeforeEnd(t *testing.T) {

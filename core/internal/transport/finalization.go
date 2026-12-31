@@ -97,6 +97,9 @@ func (f *finalization) advance() {
 	if err := f.store.SaveCheckpoint(info, tail); err != nil {
 		f.saveFailed = true
 	}
+	for _, in := range f.pending {
+		in.reportASRFailure()
+	}
 	if info.Pending > 0 {
 		if f.timer == nil {
 			f.timer = time.AfterFunc(time.Until(f.deadline), func() {
