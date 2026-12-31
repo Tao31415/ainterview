@@ -103,13 +103,14 @@ async function exercise(browser, scratch, mode, suite) {
   const dir = path.join(scratch, mode);
   fs.mkdirSync(dir);
   suite.seed?.(dir);
+  const configPath = path.join(dir, suite.configDir ?? "", "config.yaml");
   const env = {
     HOME: process.env.HOME,
     PATH: process.env.PATH,
     TMPDIR: os.tmpdir(),
     CORE_ADDR: addr,
     CORE_TARGET: backend,
-    CORE_CONFIG: `${dir}/config.yaml`,
+    CORE_CONFIG: configPath,
     CORE_DATA_DIR: dir,
   };
   const ctx = await browser.newContext({
@@ -184,6 +185,7 @@ async function exercise(browser, scratch, mode, suite) {
       restart,
       url,
       dataDir: dir,
+      configPath,
       version: browser.version(),
     });
     assert.deepEqual(errors, []);
