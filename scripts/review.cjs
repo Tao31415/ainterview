@@ -334,9 +334,77 @@ module.exports = async function verifyReview({
   await visible(ambiguous, "文字补充 · 待确认");
   await visible(ambiguous, `上文 · ${prompt}`);
   await visible(ambiguous, "下文 · 谢谢。");
+  await tab(panel, "完整原文");
+  const originalPrompt = panel
+    .locator(".history-messages li")
+    .filter({ hasText: prompt });
+  await originalPrompt.locator("summary").click();
+  const selectRange = async (text) => {
+    const field = originalPrompt.getByLabel("选取题面");
+    await field.focus();
+    await field.evaluate((el, text) => {
+      const start = el.value.indexOf(text);
+      if (start < 0) throw Error("question missing from original");
+      el.setSelectionRange(start, start + text.length);
+    }, text);
+    await click(originalPrompt, "标为追问");
+  };
+  const selectQuestion = async (text) => {
+    await selectRange(text);
+    assert.equal(
+      await panel.locator(".review-save p").first().textContent(),
+      `标为追问 · ${text}`,
+    );
+    await save();
+  };
+  // Select in reverse order. The textarea normalizes CRLF to LF, while
+  // the history must still point at the original Unicode code points.
+  await selectRange("\n");
+  await visible(originalPrompt, "题面不能只有空白");
+  assert.equal(await panel.locator(".review-save").count(), 0);
+  await selectQuestion("如何同步?");
+  await selectQuestion("为什么离线？");
+  const split = await detail(thirdID);
+  const activeQuestions = split.review.questions.filter(
+    (q) => q.state === "active",
+  );
+  assert.deepEqual(
+    activeQuestions.map((q) => q.text),
+    [first, "为什么离线？", "如何同步?"],
+  );
+  assert.deepEqual(split.review.answers, pending.review.answers);
+  await tab(panel, "待确认");
+  await ambiguous.locator("select").selectOption(activeQuestions[2].id);
+  await save();
+  const assigned = await detail(thirdID);
+  assert.deepEqual(assigned.review.answers, [
+    pending.review.answers[0],
+    {
+      ...pending.review.answers[1],
+      state: "assigned",
+      question_id: activeQuestions[2].id,
+    },
+  ]);
+  assert.deepEqual(assigned.messages, pending.messages);
+  assert.deepEqual(assigned.reports, pending.reports);
+  await restart();
+  await p.reload();
+  await row(thirdID).click();
+  await cards
+    .nth(2)
+    .getByRole("heading", { name: "如何同步?", exact: true })
+    .waitFor();
+  assert.deepEqual(await cards.locator("[data-answer] > p").allTextContents(), [
+    last,
+    reply,
+  ]);
+  await visible(cards.nth(1), "暂无已归属的回答");
+  await visible(cards.nth(2).locator("[data-answer]"), reply);
+  assert.deepEqual((await detail(thirdID)).review, assigned.review);
+  assert.equal(state.scores.length, 3);
   console.log(
     "PASS",
     mode,
-    "ambiguous follow-up, live reconnect, pending answer",
+    "ambiguous follow-up, live reconnect, Unicode selection, assignment after restart",
   );
 };

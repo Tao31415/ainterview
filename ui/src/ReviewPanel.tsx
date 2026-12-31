@@ -59,8 +59,18 @@ type View = "逐题复盘" | "待确认" | "完整原文";
 const source = { voice: "语音转录", text: "文字补充", unknown: "来源未知" };
 const views: View[] = ["逐题复盘", "待确认", "完整原文"];
 
-// A textarea gives a keyboard-accessible selection. DOM offsets count UTF-16
-// code units. Convert to code points before selecting a span on the Core.
+// The textarea counts CRLF as one LF. Restore the original UTF-16 offsets
+// before slicing the preview and converting the selection to Core code points.
+function originalOffset(text: string, selectionOffset: number) {
+  let offset = selectionOffset;
+  let crlf = text.indexOf("\r\n");
+  while (crlf !== -1 && crlf < offset) {
+    offset++;
+    crlf = text.indexOf("\r\n", crlf + 2);
+  }
+  return offset;
+}
+
 function Extract({
   message,
   fragment,
@@ -70,53 +80,52 @@ function Extract({
   fragment: boolean;
   stage: (edit: Edit, summary: string) => void;
 }) {
-  const [selection, setSelection] = useState<{ start: number; end: number }>();
+  const field = useRef<HTMLTextAreaElement>(null);
+  const [empty, setEmpty] = useState(false);
   const text = message.text;
-  const range = selection ?? { start: 0, end: text.length };
-  const chosen = text.slice(range.start, range.end);
-  const mark = (kind: string) =>
+  function mark(kind: "question" | "followup") {
+    // Selection changes may still be queued when the button is clicked.
+    if (!field.current) return;
+    const { selectionStart, selectionEnd } = field.current;
+    const whole = selectionStart === selectionEnd;
+    const start = whole ? 0 : originalOffset(text, selectionStart);
+    const end = whole ? text.length : originalOffset(text, selectionEnd);
+    const chosen = text.slice(start, end);
+    if (!chosen.trim()) {
+      setEmpty(true);
+      return;
+    }
+    setEmpty(false);
     stage(
       {
         action: "mark",
         message_id: message.id,
         fragment,
         kind,
-        start: [...text.slice(0, range.start)].length,
-        end: [...text.slice(0, range.end)].length,
+        start: [...text.slice(0, start)].length,
+        end: [...text.slice(0, end)].length,
       },
       `标为${kind === "followup" ? "追问" : "面试题"} · ${chosen}`,
     );
+  }
   return (
     <details>
       <summary>从原文选取题面</summary>
       <p className="note">选中一段文字，未选时使用整段。拆分前请先取消原题。</p>
       <textarea
+        ref={field}
         readOnly
         aria-label="选取题面"
         rows={3}
-        value={text}
-        onSelect={(ev) => {
-          const el = ev.currentTarget;
-          setSelection(
-            el.selectionStart === el.selectionEnd
-              ? undefined
-              : { start: el.selectionStart, end: el.selectionEnd },
-          );
-        }}
+        value={text.replace(/\r\n?/g, "\n")}
+        onSelect={() => setEmpty(false)}
       />
+      {empty && <p role="alert">题面不能只有空白，请重新选取原文。</p>}
       <div className="review-actions">
-        <button
-          type="button"
-          disabled={!chosen.trim()}
-          onClick={() => mark("question")}
-        >
+        <button type="button" onClick={() => mark("question")}>
           标为面试题
         </button>
-        <button
-          type="button"
-          disabled={!chosen.trim()}
-          onClick={() => mark("followup")}
-        >
+        <button type="button" onClick={() => mark("followup")}>
           标为追问
         </button>
       </div>
