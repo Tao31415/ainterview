@@ -77,7 +77,15 @@ go test -race -count=1 ./internal/transport -run 'TestTransport(LateASR|SpeechDo
 
 ```sh
 cd core
-go test -race -count=1 ./cmd/core -run 'TestFirstRun|TestProviderCheck|TestConfigUpdate'
+go test -race -count=1 ./cmd/core -run 'TestFirstRun|TestProviderCheck|TestConfigUpdate|TestConfigSaveFailure'
+```
+
+**切片 24.1（#51）首次配置与保存失败回退**　以 #50 及后续实现为起点补齐配置写入失败与新旧连接隔离。`core/cmd/core/config_recovery_test.go` 的 `TestConfigSaveFailureKeepsRuntimeAndConnections` 在隔离配置目录和数据目录下验证：端口 65536、含账号或查询参数的地址、不支持的判停采样率、合成格式及错填为服务商的凭据标记均返回 400 和修正提示；目录只读时保存返回 500 的权限提示，查询、文件和重启结果保持原值。失败后原连接与新连接均以原配置完成含文字回复、合成下行和评分的练习；更正后原连接继续使用旧模型，新连接使用新模型，重启后保持更正结果。
+
+浏览器使用真实 Core、Vite、隔离配置与数据目录及本机模拟服务。`node scripts/verify-m1.cjs --config-save` 在 Opus 与 PCM 两种页面通道下验证 22 组场景：无配置文件、缺任一列表、显式空值、空数组、旧版缺字段配置及旧版响应均可编辑并留存已有内容，首次加载无模型请求；权重、标准与多行题目保存后刷新、查询和重启一致；已设置凭据留空保留，查询、保存响应、页面与认证失败提示均不回显模拟标记；非法参数与写入失败给出修正办法且不改变原配置；更正保存后各模型回到待检查，旧连接断开前仍用原配置，新连接使用新配置。
+
+```sh
+node scripts/verify-m1.cjs --config-save
 ```
 
 **切片 25 验证记录**　Core 的 `session.snapshot` 与 `session.status` 增加 `control` 标记；`Conversation` 记录唯一存活的控制连接并随其断开释放，重复开始返回原会话编号，其他页面仅能查看状态与历史。空闲、非控制页及旧连接的语音、文字与结束均返回 `readonly` 拒绝，不解码、不落盘、不调用模型；控制页状态变化会广播给只读页。

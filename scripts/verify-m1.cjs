@@ -29,11 +29,21 @@ function provider({ detailedScores = false } = {}) {
     prompts: [],
     openings: [],
     speech: [],
+    requests: 0,
+    models: [],
+    auths: [],
   };
   const server = http.createServer(async (req, res) => {
     const buffers = [];
     for await (const chunk of req) buffers.push(chunk);
     const body = Buffer.concat(buffers);
+    state.requests++;
+    if (state.failMarker) {
+      res
+        .writeHead(401, { "Content-Type": "text/plain" })
+        .end(state.failMarker);
+      return;
+    }
     if (req.url === "/v1/audio/transcriptions") {
       // Distinguish the preflight's silent WAV from an utterance.
       const offset = body.indexOf("data", body.indexOf("RIFF")) + 8;
@@ -72,6 +82,8 @@ function provider({ detailedScores = false } = {}) {
     if (req.url !== "/v1/chat/completions") return res.writeHead(404).end();
     const request = JSON.parse(body);
     const { messages, model } = request;
+    state.models.push(model);
+    state.auths.push(req.headers.authorization ?? "");
     const system = messages[0].content;
     const turns = messages.slice(1).map((m) => m.content);
     let content = "OK";
@@ -783,6 +795,7 @@ async function verify({
   restart,
   url,
   dataDir,
+  configPath,
 }) {
   const row = (id) => p.locator(`button.history-item[title="会话 ${id}"]`);
   const selected = p.getByTestId("history-detail");
@@ -795,6 +808,17 @@ async function verify({
     overall: n,
     dimensions: [{ name: "depth", score: n }],
   });
+  if (process.argv.includes("--config-save")) {
+    return require("./config-save.cjs")({
+      p,
+      mode,
+      state,
+      restart,
+      url,
+      dataDir,
+      configPath,
+    });
+  }
   if (
     process.argv.includes("--compare") ||
     process.argv.includes("--retake-deletion")
@@ -1186,6 +1210,7 @@ if (require.main === module)
       ? require("./score-reports.cjs").seed
       : undefined,
     playback: process.argv.includes("--sentences") ? "sentence" : "whole",
+    configDir: process.argv.includes("--config-save") ? "config" : undefined,
   }).catch((e) => {
     console.error(e);
     process.exitCode = 1;
