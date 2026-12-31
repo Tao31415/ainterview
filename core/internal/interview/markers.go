@@ -146,6 +146,10 @@ func (m *Markers) Spans(text string, opening bool) []Span {
 		}
 		if span.Start == span.End {
 			m.invalid = true
+		} else if multipleQuestions(r[span.Start:span.End]) {
+			// One tag does not establish which of two questions was
+			// answered. Keep the exact range for manual review.
+			span.Kind = "candidate"
 		}
 		result = append(result, span)
 	}
@@ -163,6 +167,23 @@ func (m *Markers) Spans(text string, opening bool) []Span {
 		}
 	}
 	return []Span{{0, len(r), "candidate"}}
+}
+
+// Count question endings separated by words, not repeated punctuation.
+func multipleQuestions(text []rune) bool {
+	asked, words := false, false
+	for _, r := range text {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsNumber(r):
+			words = true
+		case (r == '?' || r == '？') && words:
+			if asked {
+				return true
+			}
+			asked, words = true, false
+		}
+	}
+	return false
 }
 
 func suspicious(s string) bool {

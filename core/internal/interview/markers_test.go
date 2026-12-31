@@ -34,3 +34,14 @@ func TestQuestionMarkers(t *testing.T) {
 		t.Fatal("changed plain text")
 	}
 }
+
+func TestQuestionMarkersAmbiguousPrompt(t *testing.T) {
+	for _, opening := range []bool{false, true} {
+		var m Markers
+		text := m.Push("<q>甲？？</q>好。<followup> 乙？\r", false) + m.Push("\n丙? </followup>", true)
+		want := []Span{{0, 3, "question"}, {6, 12, "candidate"}}
+		if spans := m.Spans(text, opening); text != "甲？？好。 乙？\r\n丙? " || !reflect.DeepEqual(spans, want) {
+			t.Errorf("opening=%v: %q, spans=%v", opening, text, spans)
+		}
+	}
+}

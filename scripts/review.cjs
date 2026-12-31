@@ -32,10 +32,18 @@ module.exports = async function verifyReview({
       .getByRole("button", { name: new RegExp(`^${name}`) })
       .first()
       .click();
-  const send = async (text, reply) => {
+  const send = async (text, reply, { partial = false } = {}) => {
     await p.getByPlaceholder("输入消息…").fill(text);
     await click(p, "发送");
     await visible(transcript, reply);
+    if (partial) return;
+    const id = await p
+      .getByTestId("active-practice")
+      .getAttribute("data-session");
+    await wait(async () => {
+      const turn = (await detail(id)).messages.at(-1);
+      return turn?.role === "assistant" && turn.text === reply;
+    }, "committed interviewer turn");
   };
   const end = async (index) => {
     await click(p, "结束会话");
@@ -222,10 +230,10 @@ module.exports = async function verifyReview({
   const two = "如何同步？";
   const partial = "能举一个例子吗？";
   state.reply = () => `<q>${one}</q><followup>${two}</followup>`;
-  await send(last, two);
+  await send(last, one + two);
   state.holdReply = { ...gate(), text: `<followup>${partial}</followup>` };
   state.reply = () => state.holdReply.text;
-  await send(last, partial);
+  await send(last, partial, { partial: true });
   state.reply = () => "收到。";
   await send("补充材料", "收到。");
   state.holdReply.release();
@@ -286,5 +294,49 @@ module.exports = async function verifyReview({
     "PASS",
     mode,
     "multi-question, repeated text, interrupted display, manual selection, isolation",
+  );
+
+  // An interviewer can put two distinct prompts inside one marker. The
+  // next answer needs confirmation, even if the page reconnects in between.
+  await click(p, "关闭历史详情");
+  await check(p, "llm");
+  await click(p, "开始会话");
+  await visible(transcript, first);
+  const prompt = "🙂 为什么离线？\r\n如何同步?";
+  const reply = "断网时先写本地。";
+  state.reply = () => `<followup>${prompt}</followup>`;
+  await send(last, prompt);
+  await p.reload();
+  await visible(p, "进行中 · 控制页");
+  await visible(transcript, prompt);
+  await check(p, "llm");
+  state.reply = () => "谢谢。";
+  await send(reply, "谢谢。");
+  const thirdID = await end(3);
+  const pending = await detail(thirdID);
+  assert.deepEqual(
+    pending.review.questions.map((q) => [q.text, q.state]),
+    [
+      [first, "active"],
+      [prompt, "pending"],
+    ],
+  );
+  assert.deepEqual(
+    pending.review.answers.map((a) => a.state),
+    ["assigned", "pending"],
+  );
+  assert.deepEqual(
+    state.scores[2].index.questions.map((q) => q.text),
+    [first],
+  );
+  await tab(panel, "待确认");
+  const ambiguous = panel.locator("[data-answer]");
+  await visible(ambiguous, "文字补充 · 待确认");
+  await visible(ambiguous, `上文 · ${prompt}`);
+  await visible(ambiguous, "下文 · 谢谢。");
+  console.log(
+    "PASS",
+    mode,
+    "ambiguous follow-up, live reconnect, pending answer",
   );
 };
