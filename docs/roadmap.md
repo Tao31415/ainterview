@@ -73,6 +73,24 @@ go test -race -count=1 ./internal/transport -run 'TestTransport(LateASR|SpeechDo
 | Deepgram 响应缺少候选列表或转录字段，合成服务声明返回 MP3 或 WAV | 识别和合成分别报告失败。恢复静音空转录和裸 PCM 后重试通过。浏览器覆盖缺少转录字段与 MP3，另两种响应由 WebSocket 用例覆盖 |
 | 在 Chromium 分别指定 `?audio=opus`、`?audio=pcm`，恢复授权后检查并练习 | 检查用的音轨及时释放。以合成信号和静音驱动一轮语音，出现转录和追问，下行音频进入播放队列，结束后音轨已停止 |
 
+**切片 24.4（[#54](https://github.com/Tao31415/ainterview/issues/54)）语音识别与合成独立检查**　在 `e36eee7` 上，两项检查遇到 429 都会自动重试，第二次请求成功就掩盖了首次失败。兼容接口还会将数字型转录当成文字。现在三类模型检查均关闭 SDK 自动重试，正式练习和评分保留原策略。识别检查允许静音返回空字符串，拒绝缺失、空值或非字符串的转录字段。
+
+[双工回归](../core/cmd/core/checks_test.go)覆盖 OpenAI 兼容接口、Deepgram 和 ElevenLabs。缺少声道、候选列表或候选转录字段均未通过。合成仅接受非空、按 16 位样本对齐的裸 PCM，拒绝空数据、奇数字节以及声明为 MP3、WAV、HTML 或 JSON 的响应。
+
+[浏览器专项](../scripts/verify-speech-checks.cjs)在 Opus 和 PCM 下分别用真实 Core、Vite、静音 Chromium 和回环模拟服务验证以下行为。
+
+- 检查前可见费用提示。保存后修改地址和模型但不再保存，仍只有主动点击的服务按原配置收到固定输入。识别收到 1 秒 16 kHz 单声道 16 位静音 WAV，合成收到「你好」。
+- 分别返回 401、429、404，仅对应项提示修复。每次点击只有一次请求，单项重试成功。配置响应、页面和双工事件未回显模拟凭据或错误正文。
+- 挂起任一项，直接在同一双工通道重复发送同类检查，服务仍只收到一次请求。另一项可完成。约 10 秒后请求取消，原项可重试。断线也会取消，重连后各项待检查，未自动重发。
+- 三次会话快照相同，转录与历史为空，评分查询返回 404。没有双工音频帧或面试官播报。未使用实际设备或计费服务。
+
+按[切片 27](#切片-27-和-m1-验收记录)准备浏览器依赖，在仓库根目录执行。
+
+```sh
+(cd core && go test -race -shuffle=on -count=1 ./cmd/core -run 'TestProviderCheck')
+node scripts/verify-speech-checks.cjs
+```
+
 **切片 24.2（[#52](https://github.com/Tao31415/ainterview/issues/52)）纯文字练习**　以 `813ccfd` 为起点复测时发现，OpenAI 兼容服务返回 429 后一次检查会发出三次请求，首题生成失败时对话生成仍显示可用，空白追问也可能作为完整回复保存。现已关闭对话生成检查的 SDK 自动重试，正式练习和评分保留原策略。首题生成失败时，只有发起请求的控制页收到 `kind=llm` 错误。追问流结束仍无有效文字时保留回答，空白消息不进入历史或评分材料。
 
 [浏览器专项](../scripts/verify-text-practice.cjs)用真实 Core、Vite、Chromium 和回环模拟服务，在 Opus 和 PCM 下分别核对以下行为。
