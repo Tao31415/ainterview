@@ -333,6 +333,10 @@ func TestOpeningAnswerInvalidatesPlaybackRetry(t *testing.T) {
 	receive(t, llm).result <- "Question?"
 	openingState(t, conn, "ready", "pending")
 	openingState(t, conn, "ready", "failed")
+	failure := expectEvent(t, conn, FrameError).Data.(map[string]any)
+	if failure["kind"] != "tts" || failure["session_id"] != id {
+		t.Fatalf("missing audio must invalidate speech synthesis: %+v", failure)
+	}
 	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "answer", TextOnly: true}})
 	openingState(t, conn, "ready", "failed")
 	expectEvent(t, conn, FrameChatAccepted)
@@ -343,4 +347,32 @@ func TestOpeningAnswerInvalidatesPlaybackRetry(t *testing.T) {
 	receive(t, llm).result <- "follow-up"
 	expectEvent(t, conn, FrameLLMDelta)
 	expectEvent(t, conn, FrameLLMEnd)
+}
+
+func TestOpeningSynthesisFailureOnlyInvalidatesCaller(t *testing.T) {
+	tts := audioScript(func(context.Context, string, func([]byte) error) error {
+		return context.DeadlineExceeded
+	})
+	url, llm, _ := openingServer(t, tts)
+	conn, _ := dialControl(t, url)
+	observer, _ := dialControl(t, url)
+	sendEnvelope(t, conn, startOpening("voice"))
+	id := openingState(t, conn, "pending", "idle")["session_id"]
+	openingState(t, observer, "pending", "idle")
+	receive(t, llm).result <- "Question?"
+	for _, page := range []*websocket.Conn{conn, observer} {
+		openingState(t, page, "ready", "pending")
+		openingState(t, page, "ready", "failed")
+	}
+	failure := expectEvent(t, conn, FrameError).Data.(map[string]any)
+	if failure["kind"] != "tts" || failure["session_id"] != id || failure["message"] != model.FailureMessage(context.DeadlineExceeded) {
+		t.Fatalf("wrong synthesis error: %+v", failure)
+	}
+	sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
+	for _, page := range []*websocket.Conn{conn, observer} {
+		ended := expectEvent(t, page, FrameSessionIdle).Data.(map[string]any)
+		if messages := ended["messages"].([]any); len(messages) != 1 || messages[0].(map[string]any)["text"] != "Question?" {
+			t.Fatalf("lost question: %+v", ended)
+		}
+	}
 }

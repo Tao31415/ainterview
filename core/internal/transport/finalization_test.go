@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/coder/websocket"
+
 	"github.com/Tao31415/ainterview/core/internal/analysis"
 	"github.com/Tao31415/ainterview/core/internal/model"
 )
@@ -102,6 +104,33 @@ func TestTransportFinalizationSaveRetry(t *testing.T) {
 	_, ended := dialControl(t, url)
 	if ended.Status != "idle" || !slices.Equal(ended.Messages, []SnapshotMessage{{"user", "save once"}}) {
 		t.Fatalf("after retry: %+v", ended)
+	}
+}
+
+func TestTransportFinalizationASRFailureOnlyInvalidatesCaller(t *testing.T) {
+	for _, mode := range []string{"pcm", "opus"} {
+		t.Run(mode, func(t *testing.T) {
+			url := voiceServer(t, mode, rejectedSpeech{}, fakeLLM{}, fakeTTS{}, nil)
+			conn, _ := connectVoice(t, url)
+			startTestSession(t, conn)
+			observer, _ := connectVoice(t, url)
+			// No trailing silence. Only ending the session starts recognition.
+			sendVoice(t, conn, mode, 6, 0)
+			sendEnvelope(t, conn, Envelope{Type: FrameSessionEnd})
+			id := sessionIDOf(t, expectEvent(t, conn, FrameSessionStatus))
+			expectEvent(t, observer, FrameSessionStatus)
+			failure := expectEvent(t, conn, FrameError).Data.(map[string]any)
+			if failure["kind"] != "asr" || failure["session_id"] != id || failure["message"] != "请求失败，请检查服务商配置和响应格式后重试" {
+				t.Fatalf("wrong recognition error: %+v", failure)
+			}
+			for _, page := range []*websocket.Conn{conn, observer} {
+				ended := expectEvent(t, page, FrameSessionIdle).Data.(map[string]any)
+				missing := ended["finalization"].(map[string]any)["missing"].([]any)
+				if len(missing) != 1 || missing[0].(map[string]any)["reason"] != "recognition_failed" || len(ended["messages"].([]any)) != 0 {
+					t.Fatalf("wrong finalization: %+v", ended)
+				}
+			}
+		})
 	}
 }
 

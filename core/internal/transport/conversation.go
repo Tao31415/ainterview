@@ -218,7 +218,6 @@ type input struct {
 	source      *voicePipeline
 	kind        FrameType
 	text        string
-	err         error
 	ready       bool
 	missing     string
 	reply       context.Context
@@ -274,12 +273,15 @@ func (c *Conversation) resolve(in *input, text string, err error, recording *aud
 		c.closing.expire()
 		return
 	}
-	in.text, in.err, in.ready = text, err, true
+	in.text, in.ready = text, true
 	in.recording = recording
 	if err == context.Canceled {
 		in.missing = "disconnected"
 	} else if err != nil {
 		in.missing = "recognition_failed"
+		// Report to the originating connection even when finalization,
+		// rather than the live transcript, consumes the pending input.
+		in.source.providerFailure(in.lifetime, in.sessionID, "asr", err)
 	} else if in.kind == FrameAsrResult && strings.TrimSpace(text) == "" {
 		in.missing = "empty_transcript"
 	}
@@ -297,11 +299,9 @@ func (c *Conversation) resolve(in *input, text string, err error, recording *aud
 			}
 			if next.missing == "empty_transcript" {
 				_ = next.source.writeEnv(next.lifetime, Envelope{Type: FrameError, Data: ErrorPayload{Kind: "empty_transcript", SessionID: next.sessionID, Message: "未识别到文字，请重新作答。"}})
-				continue
 			}
+			continue
 		}
-		if next.err != context.Canceled {
-			next.source.publish(next, next.kind, next.text, next.err)
-		}
+		next.source.publish(next)
 	}
 }
