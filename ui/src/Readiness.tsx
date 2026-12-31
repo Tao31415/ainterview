@@ -57,6 +57,12 @@ export function useReadiness() {
     setChecks(({ mic, playback }) => ({ mic, playback }));
   }
 
+  function cancelDevice(kind: Device) {
+    devices.current.get(kind)?.abort();
+    devices.current.delete(kind);
+    setChecks((prev) => ({ ...prev, [kind]: undefined }));
+  }
+
   async function checkDevice(kind: Device) {
     const controller = new AbortController();
     devices.current.set(kind, controller);
@@ -102,6 +108,7 @@ export function useReadiness() {
   return {
     checks,
     run,
+    cancelDevice,
     receive,
     disconnect,
     update,
@@ -129,7 +136,7 @@ export function Readiness({
   retryCore,
   send,
 }: ReadinessProps) {
-  const { checks, run } = readiness;
+  const { checks, run, cancelDevice } = readiness;
   return (
     <section className="panel checks" aria-labelledby="checks-title">
       <h2 id="checks-title">练习前检查</h2>
@@ -169,9 +176,11 @@ export function Readiness({
       {(Object.keys(capabilities) as Capability[]).map((kind) => {
         const item = checks[kind];
         const device = kind === "mic" || kind === "playback";
+        const canCancel = device && item?.state === "checking";
         const label = capabilities[kind];
-        const action =
-          item?.state === "failed"
+        const action = canCancel
+          ? "取消"
+          : item?.state === "failed"
             ? "重试"
             : item?.state === "ready"
               ? "复查"
@@ -194,11 +203,13 @@ export function Readiness({
             </span>
             <button
               type="button"
-              aria-label={action + label}
+              aria-label={canCancel ? `取消${label}检查` : action + label}
               disabled={
-                item?.state === "checking" || (device ? recording : !connected)
+                device
+                  ? recording && !canCancel
+                  : !connected || item?.state === "checking"
               }
-              onClick={() => run(kind, send)}
+              onClick={() => (canCancel ? cancelDevice(kind) : run(kind, send))}
             >
               {action}
             </button>

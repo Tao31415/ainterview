@@ -73,9 +73,11 @@ export function createAudioPipe(
         return;
       }
       stream = mic;
-      if (!mic.getAudioTracks().some((track) => track.readyState === "live")) {
-        throw new DOMException("No active audio input", "NotFoundError");
+      function requireLiveInput() {
+        if (!mic.getAudioTracks().some((track) => track.readyState === "live"))
+          throw new DOMException("No active audio input", "NotFoundError");
       }
+      requireLiveInput();
       captureCtx = new AudioContext({ sampleRate: WIRE_SAMPLE_RATE });
       if (captureCtx.sampleRate !== WIRE_SAMPLE_RATE) {
         throw new Error(
@@ -132,6 +134,8 @@ export function createAudioPipe(
       workletNode.connect(captureCtx.destination);
       await captureCtx.resume();
       if (generation !== captureGeneration) return;
+      // Permission can be revoked or the device unplugged during setup.
+      requireLiveInput();
       if (captureCtx.state !== "running") throw new Error("录音未启动");
     } catch (err) {
       if (generation !== captureGeneration) return;
