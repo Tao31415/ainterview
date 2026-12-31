@@ -234,7 +234,9 @@ export function ReviewPanel({
           await client.invalidateQueries({ queryKey });
         throw new Error(
           response.status === 400
-            ? "无法应用，请检查选区是否与已有题目重叠或目标是否仍有效。"
+            ? draft.edit.action === "restore"
+              ? "无法恢复。请先取消与这段原文重叠的题目，再恢复原题。"
+              : "无法应用，请检查选区是否与已有题目重叠或目标是否仍有效。"
             : response.status === 409
               ? "复盘已更新，请核对最新内容。"
               : "保存失败，请检查本机存储后重试。",

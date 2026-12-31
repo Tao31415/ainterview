@@ -86,6 +86,12 @@ module.exports = async function verifyReview({
     await wait(() => state.speech.includes(replies.get(text)), "spoken answer");
   }
   await click(p, "关闭麦克风");
+  if (!exporting) {
+    await p.reload();
+    await visible(p, "进行中 · 控制页");
+    await visible(transcript, spoken[1]);
+    await check(p, "llm");
+  }
   await send(extra, second);
   await send(last, "谢谢。");
   assert.ok(!(await transcript.innerText()).includes("<"));
@@ -334,6 +340,16 @@ module.exports = async function verifyReview({
   await visible(ambiguous, "文字补充 · 待确认");
   await visible(ambiguous, `上文 · ${prompt}`);
   await visible(ambiguous, "下文 · 谢谢。");
+  await click(panel, "忽略片段");
+  await save();
+  const dismissed = panel.locator("summary").filter({ hasText: "已取消" });
+  await dismissed.click();
+  await click(panel, "恢复");
+  await save();
+  assert.deepEqual(
+    (await detail(thirdID)).review.questions,
+    pending.review.questions,
+  );
   await tab(panel, "完整原文");
   const originalPrompt = panel
     .locator(".history-messages li")
@@ -373,7 +389,23 @@ module.exports = async function verifyReview({
     [first, "为什么离线？", "如何同步?"],
   );
   assert.deepEqual(split.review.answers, pending.review.answers);
+  // Restoring the old compound candidate would put the already split
+  // questions back in the pending list with no valid way to confirm them.
   await tab(panel, "待确认");
+  await dismissed.click();
+  await click(panel, "恢复");
+  const [restore] = await Promise.all([
+    p.waitForResponse(
+      (r) =>
+        r.request().method() === "PUT" &&
+        r.url().endsWith(`/sessions/${thirdID}/review`),
+    ),
+    click(panel, "保存复盘"),
+  ]);
+  assert.equal(restore.status(), 400);
+  await visible(panel, "请先取消与这段原文重叠的题目");
+  await click(panel, "取消修改");
+  assert.deepEqual((await detail(thirdID)).review, split.review);
   await ambiguous.locator("select").selectOption(activeQuestions[2].id);
   await save();
   const assigned = await detail(thirdID);
