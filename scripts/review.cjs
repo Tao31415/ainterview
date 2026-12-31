@@ -57,6 +57,21 @@ module.exports = async function verifyReview({
     await click(target, "保存复盘");
     await visible(target, "归属已保存");
   };
+  const reopenLatest = async (id) => {
+    await restart();
+    await p.reload();
+    // Rendering the latest review moves the history list below it. Wait
+    // for that layout before clicking. Both views show the same questions.
+    const latest = p.getByTestId("current-score");
+    await visible(latest, `最近结束 ${id}`);
+    await latest.getByTestId("review").waitFor();
+    const item = row(id);
+    await item.click();
+    const selected = p.getByTestId("history-detail");
+    await visible(selected, `历史会话 ${id}`);
+    await selected.getByTestId("review").waitFor();
+    assert.equal(await item.getAttribute("aria-pressed"), "true");
+  };
   state.question = `<q>${first}</q>`;
   state.duration = 0.25;
   const replies = new Map([
@@ -192,9 +207,7 @@ module.exports = async function verifyReview({
     await panel.locator("select").first().selectOption(q1.id);
     await save();
   }
-  await restart();
-  await p.reload();
-  await row(id).click();
+  await reopenLatest(id);
   await panel.getByRole("heading", { name: second, exact: true }).waitFor();
   const restored = await detail(id);
   assert.deepEqual(restored.messages, before.messages);
@@ -302,9 +315,7 @@ module.exports = async function verifyReview({
   await click(original, "标为面试题");
   await save();
   assert.equal((await detail(secondID)).review.questions.length, 5);
-  await restart();
-  await p.reload();
-  await row(secondID).click();
+  await reopenLatest(secondID);
   await panel.getByRole("heading", { name: partial, exact: true }).waitFor();
   assert.deepEqual(
     (await detail(secondID)).review.answers,
@@ -433,9 +444,7 @@ module.exports = async function verifyReview({
   ]);
   assert.deepEqual(assigned.messages, pending.messages);
   assert.deepEqual(assigned.reports, pending.reports);
-  await restart();
-  await p.reload();
-  await row(thirdID).click();
+  await reopenLatest(thirdID);
   await cards
     .nth(2)
     .getByRole("heading", { name: "如何同步?", exact: true })
