@@ -57,7 +57,7 @@ curl --fail --silent http://127.0.0.1:18787/healthz &&
 
 ### 每场五轮
 
-每个 `groups[]` 对应一次会话。填写固定输入集版本 `inputSet`。同一组号在四种组合中使用同一套发言、背景声和打断规则。核对是否完成整场练习并填写 `completed`。逐轮按[切片 31 的口径](adr/0033-whole-utterance-baseline.md)复核。
+每个 `groups[]` 对应一次独立会话。填写固定输入集版本 `inputSet`。同一组号在四种组合中使用同一套发言、背景声和打断规则。每次都重新采集，复算时会检查跨场次重复使用的判停时间。核对是否完成整场练习并填写 `completed`。逐轮按[切片 31 的口径](adr/0033-whole-utterance-baseline.md)复核。
 
 | 样本 | 操作和观察 |
 | --- | --- |

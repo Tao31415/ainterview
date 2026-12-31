@@ -168,6 +168,11 @@ function analyze(group, rate, synthesis, location) {
             bargeStart < turns[i + 1]?.speechEnd,
           "未确认起声时旧音仍在播放",
         );
+        if (ok)
+          check(
+            generatedUs - syncUs <= us(bargeStart),
+            "打断时全文尚未生成，需重测播放中打断",
+          );
         if (ok && !missed) interruptMs = ms(oldStop - bargeStart);
       }
     }
@@ -242,6 +247,9 @@ function review(data) {
     (c) => c?.mode === "opus" && c.synthesis === "whole",
   );
   requireField(reference, "opus whole 缺少对照");
+  // All sessions run on the same host. A Core endpoint in Unix microseconds
+  // cannot represent two independent utterances in the paired trial.
+  const usedEndpoints = new Set();
   return modes.map((mode) => {
     const [whole, sentence] = strategies.map((strategy) => {
       const capture = captures.find(
@@ -249,7 +257,14 @@ function review(data) {
       );
       const location = `${mode} ${strategy}`;
       requireField(capture, `${location} 缺少对照`);
-      return summarize(capture, reference, runs, location);
+      const summary = summarize(capture, reference, runs, location);
+      for (const turn of summary.turns) {
+        for (const at of turn.endpointsUs) {
+          requireField(!usedEndpoints.has(at), `${location} 重复使用判停记录`);
+          usedEndpoints.add(at);
+        }
+      }
+      return summary;
     });
     const issues = [];
     if (!whole.completed || !sentence.completed) issues.push("练习未完成");

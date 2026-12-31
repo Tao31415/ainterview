@@ -117,6 +117,22 @@ test("missing or contradictory timing, counts and overlap never become fast samp
   }
 });
 
+test("reusing one session or interrupting unfinished generation cannot establish a playback comparison", () => {
+  for (const index of [0, 3]) {
+    const data = fixture(2);
+    const duplicate = structuredClone(data.captures[0].groups[0]);
+    duplicate.inputSet = "set-1";
+    data.captures[index].groups[1] = duplicate;
+    assert.throws(() => review(data), /重复/);
+  }
+  const data = fixture();
+  const group = data.captures.at(-1).groups[0];
+  const turn = group.turns[3];
+  turn.generatedUs =
+    group.syncUs + ((turn.bargeStart - group.syncFrame) * 1000000) / 44100 + 1;
+  assert.throws(() => review(data), /打断.*全文/);
+});
+
 test("one channel can fail independently on each M2 condition", () => {
   const [pause, , long, interrupt] = fixture().captures.at(-1).groups[0].turns;
   for (const [pattern, index, fields] of [
