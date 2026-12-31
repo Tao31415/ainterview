@@ -709,9 +709,23 @@ async function verifyContext(p, state, history, detail, restart) {
   const opening = await expectOpening(p, state, 1);
   assert.equal(await p.getByTestId("context-error").count(), 0);
   const transcript = p.getByTestId("transcript");
+  const id = await p
+    .getByTestId("active-practice")
+    .getAttribute("data-session");
+  const savedTexts = async () => (await detail(id)).messages.map((m) => m.text);
   const condition = "必须仅用离线节点甲七。";
   const first = "项目背景🍎。".repeat(2400) + condition;
   const recall = "最初的限制是什么";
+  const expected = [opening, first, "请解释取舍"];
+  // A rendered delta can still be interrupted. Only committed messages
+  // survive a reload or Core restart and belong in the next prompt.
+  const committed = async () => {
+    await wait(
+      async () => (await savedTexts()).length >= expected.length,
+      "committed conversation",
+    );
+    assert.deepEqual(await savedTexts(), expected);
+  };
   state.reply = (system, text) => {
     if (text === recall && system.includes(condition))
       return "追问 离线节点甲七";
@@ -724,6 +738,7 @@ async function verifyContext(p, state, history, detail, restart) {
   };
   await sendText(first);
   await visible(transcript, "请解释取舍");
+  await committed();
   assert.equal(
     await transcript.locator(".turn-user .turn-text").first().textContent(),
     first,
@@ -732,14 +747,23 @@ async function verifyContext(p, state, history, detail, restart) {
   assert.ok(state.replies[0][0].endsWith("…"));
   assert.equal([...(state.prompts[0] + state.replies[0][0])].length, 8192);
   const ask = async (count) => {
+    // Make the visible delta precede the commit on the last turn before restart.
+    const reply = "追问 离线节点甲七";
+    const hold = count === 2 ? { ...gate(), text: reply } : undefined;
+    state.holdReply = hold;
     await sendText(recall);
     await wait(
       async () =>
-        (await transcript
-          .getByText("追问 离线节点甲七", { exact: true })
-          .count()) === count,
+        (await transcript.getByText(reply, { exact: true }).count()) === count,
       "context-aware reply",
     );
+    expected.push(recall);
+    if (hold) {
+      assert.deepEqual(await savedTexts(), expected);
+      hold.release();
+    }
+    expected.push(reply);
+    await committed();
     assert.ok(state.prompts.at(-1).includes(condition));
     assert.ok(!state.replies.at(-1).includes(first));
   };
@@ -761,14 +785,7 @@ async function verifyContext(p, state, history, detail, restart) {
   assert.equal(state.openings.length, 1);
   await click(p, "结束会话");
   await wait(() => state.scores.length === 1, "full A score input");
-  const saved = [
-    opening,
-    first,
-    "请解释取舍",
-    ...Array(3).fill([recall, "追问 离线节点甲七"]).flat(),
-    "语音补充甲",
-    "追问 语音补充甲",
-  ];
+  const saved = [...expected, "语音补充甲", "追问 语音补充甲"];
   assert.deepEqual(state.scores[0].turns, saved);
   const result = { overall: 83, dimensions: [{ name: "depth", score: 83 }] };
   state.scores[0].release(result);
