@@ -82,7 +82,7 @@ func (c *TTSClient) StreamSynthesize(ctx context.Context, text string, onChunk f
 		Voice:          c.voice,
 		ResponseFormat: c.format,
 	}
-	res, err := c.client.Audio.Speech.New(ctx, params)
+	res, err := c.client.Audio.Speech.New(ctx, params, checkOptions(ctx)...)
 	if err != nil {
 		return fmt.Errorf("tts synthesize: %w", err)
 	}

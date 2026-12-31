@@ -3,6 +3,7 @@ package model
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/openai/openai-go"
@@ -49,12 +50,15 @@ func (c *ASRClient) Transcribe(ctx context.Context, wav []byte) (string, error) 
 		File:  bytes.NewReader(wav),
 		Model: openai.AudioModel(c.model),
 	}
-	tr, err := c.client.Audio.Transcriptions.New(ctx, params)
+	tr, err := c.client.Audio.Transcriptions.New(ctx, params, checkOptions(ctx)...)
 	if err != nil {
 		return "", fmt.Errorf("asr transcribe: %w", err)
 	}
-	if tr == nil || !tr.JSON.Text.Valid() {
-		return "", fmt.Errorf("asr: missing transcription text")
+	// The SDK may coerce a numeric field to a string. Only an actual
+	// JSON string, including the empty string for silence, is a transcript.
+	var text *string
+	if tr == nil || json.Unmarshal([]byte(tr.JSON.Text.Raw()), &text) != nil || text == nil {
+		return "", fmt.Errorf("asr: missing or invalid transcription text")
 	}
-	return tr.Text, nil
+	return *text, nil
 }

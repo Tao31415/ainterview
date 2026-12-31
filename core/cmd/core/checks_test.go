@@ -336,9 +336,18 @@ func TestProviderChecksValidateAudioResponses(t *testing.T) {
 		name, kind, provider, contentType, body string
 		ok                                      bool
 	}{
+		{"missing text", "asr", "openai", "application/json", `{}`, false},
+		{"null text", "asr", "openai", "application/json", `{"text":null}`, false},
+		{"nonstring text", "asr", "openai", "application/json", `{"text":123}`, false},
+		{"silent text", "asr", "openai", "application/json", `{"text":""}`, true},
+		{"missing channels", "asr", "deepgram", "application/json", `{"results":{}}`, false},
 		{"missing alternatives", "asr", "deepgram", "application/json", `{"results":{"channels":[{}]}}`, false},
 		{"missing transcript", "asr", "deepgram", "application/json", `{"results":{"channels":[{"alternatives":[{}]}]}}`, false},
 		{"silence", "asr", "deepgram", "application/json", `{"results":{"channels":[{"alternatives":[{"transcript":""}]}]}}`, true},
+		{"empty audio", "tts", "openai", "audio/pcm", "", false},
+		{"odd length", "tts", "elevenlabs", "audio/pcm", "\x00\x01\x02", false},
+		{"web page", "tts", "openai", "text/html; charset=utf-8", "<html>", false},
+		{"JSON error", "tts", "elevenlabs", "application/json", `{}`, false},
 		{"compressed audio", "tts", "openai", "audio/mpeg", "ID3abc", false},
 		{"container audio", "tts", "elevenlabs", "audio/wav", "RIFFabcdWAVE", false},
 		{"raw audio", "tts", "openai", "application/octet-stream", "\x00\x01", true},
@@ -466,5 +475,50 @@ func TestProviderCheckIsIndependentAndCancelledOnDisconnect(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatal("duplicate check reached provider")
+	}
+}
+
+func TestProviderCheckSpeechSingleAttempt(t *testing.T) {
+	for _, kind := range []string{"asr", "tts"} {
+		t.Run(kind, func(t *testing.T) {
+			var calls atomic.Int32
+			mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				if calls.Add(1) == 1 {
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Retry-After-Ms", "5")
+					w.WriteHeader(http.StatusTooManyRequests)
+					io.WriteString(w, `{"error":{"message":"private-marker"}}`)
+					return
+				}
+				switch r.URL.Path {
+				case "/v1/audio/transcriptions":
+					w.Header().Set("Content-Type", "application/json")
+					io.WriteString(w, `{"text":""}`)
+				case "/v1/audio/speech":
+					w.Header().Set("Content-Type", "audio/pcm")
+					w.Write([]byte{0, 1})
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer mock.Close()
+			base := serveCore(t, t.TempDir()+"/config.yaml")
+			cfg := config.Config{}
+			cfg.TTS.BaseURL = mock.URL + "/v1"
+			cfg.ASR.BaseURL = mock.URL + "/v1"
+			request(t, "PUT", base+"/config", cfg, 200)
+			send, read, _ := connectCore(t, base)
+			check := map[string]string{"kind": kind}
+			send("provider.check", check)
+			got := read("provider.result").Data
+			if got.Kind != kind || got.OK || !strings.Contains(got.Message, "额度") || calls.Load() != 1 {
+				t.Fatalf("expected a single rate-limited check, got ok=%t after %d calls", got.OK, calls.Load())
+			}
+			send("provider.check", check)
+			if got := read("provider.result").Data; got.Kind != kind || !got.OK || calls.Load() != 2 {
+				t.Fatal("explicit retry did not succeed")
+			}
+		})
 	}
 }
