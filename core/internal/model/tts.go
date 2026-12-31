@@ -3,7 +3,6 @@ package model
 import (
 	"context"
 	"fmt"
-	"io"
 
 	"github.com/openai/openai-go"
 	"github.com/openai/openai-go/option"
@@ -87,23 +86,5 @@ func (c *TTSClient) StreamSynthesize(ctx context.Context, text string, onChunk f
 		return fmt.Errorf("tts synthesize: %w", err)
 	}
 	defer res.Body.Close()
-	if err := validateAudioResponse(res); err != nil {
-		return err
-	}
-	buf := make([]byte, 4096)
-	for {
-		n, readErr := res.Body.Read(buf)
-		if n > 0 {
-			chunk := append([]byte(nil), buf[:n]...)
-			if err := onChunk(chunk); err != nil {
-				return err
-			}
-		}
-		if readErr == io.EOF {
-			return nil
-		}
-		if readErr != nil {
-			return fmt.Errorf("tts read audio: %w", readErr)
-		}
-	}
+	return streamPCMResponse(res, onChunk)
 }
