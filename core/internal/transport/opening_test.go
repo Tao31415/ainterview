@@ -118,10 +118,17 @@ func TestOpeningEmptyRetryAndNextPractice(t *testing.T) {
 	}
 	sendEnvelope(t, conn, startOpening("text"))
 	openingState(t, conn, "pending", "skipped")
+	observer, _ := dialControl(t, url)
 	req.result <- " \t"
 	failed := openingState(t, conn, "failed", "skipped")
 	if failed["opening"].(map[string]any)["message"] == nil {
 		t.Fatal("missing error")
+	}
+	openingState(t, observer, "failed", "skipped")
+	// Only the connection that invoked this provider should invalidate its check.
+	failure := expectEvent(t, conn, FrameError).Data.(map[string]any)
+	if failure["kind"] != "llm" || failure["session_id"] != id {
+		t.Fatalf("wrong opening failure: %+v", failure)
 	}
 	sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "not an answer", TextOnly: true}})
 	expectEvent(t, conn, FrameError)
@@ -130,6 +137,7 @@ func TestOpeningEmptyRetryAndNextPractice(t *testing.T) {
 	}
 	sendEnvelope(t, conn, startOpening("text"))
 	openingState(t, conn, "failed", "skipped")
+	openingState(t, observer, "failed", "skipped")
 	retry := retryOpening(id, "text", 1)
 	sendEnvelope(t, conn, retry)
 	openingState(t, conn, "pending", "skipped")

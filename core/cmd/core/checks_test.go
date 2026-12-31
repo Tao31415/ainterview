@@ -290,6 +290,47 @@ func TestProviderChecksAndTextPractice(t *testing.T) {
 	}
 }
 
+func TestProviderCheckChatSingleAttempt(t *testing.T) {
+	var calls atomic.Int32
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		switch calls.Add(1) {
+		case 1, 3:
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After-Ms", "5")
+			w.WriteHeader(http.StatusTooManyRequests)
+			io.WriteString(w, `{"error":{"message":"private-marker"}}`)
+		default:
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n")
+		}
+	}))
+	defer mock.Close()
+	base := serveCore(t, t.TempDir()+"/config.yaml")
+	cfg := config.Config{LLM: config.LLMConfig{BaseURL: mock.URL + "/v1", Model: "local"}}
+	request(t, "PUT", base+"/config", cfg, 200)
+	send, read, _ := connectCore(t, base)
+	check := map[string]string{"kind": "llm"}
+	send("provider.check", check)
+	if got := read("provider.result").Data; got.OK || got.Kind != "llm" || !strings.Contains(got.Message, "额度") || calls.Load() != 1 {
+		t.Fatalf("expected one rate-limited check, got %+v after %d calls", got, calls.Load())
+	}
+	send("provider.check", check)
+	if got := read("provider.result").Data; !got.OK || calls.Load() != 2 {
+		t.Fatal("explicit retry did not succeed")
+	}
+	// A check must not change the adapter's retry policy for a real turn.
+	send("session.start", nil)
+	read("session.status")
+	send("chat.send", map[string]any{"text": "answer", "text_only": true})
+	read("chat.accepted")
+	read("llm.delta")
+	read("llm.done")
+	if calls.Load() != 4 {
+		t.Fatalf("expected a transient failure then a successful reply, got %d calls", calls.Load())
+	}
+}
+
 func TestProviderChecksValidateAudioResponses(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind, provider, contentType, body string

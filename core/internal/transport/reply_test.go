@@ -166,6 +166,58 @@ func TestReplyStreamsBeforeTailWithoutWaitingForPlayback(t *testing.T) {
 
 func oneDelta(_ context.Context, delta func(string) error) error { return delta("甲。乙。丙") }
 
+func TestTextReplyRequiresVisibleContent(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		chunks []string
+		want   string
+	}{
+		{"no deltas", nil, ""},
+		{"blank deltas", []string{" ", "\t\n", "　"}, ""},
+		{"empty question", []string{"<follow", "up> </followup>"}, ""},
+		{"leading space", []string{" ", "\t", "How", "?"}, " \tHow?"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			llm := func(_ context.Context, emit func(string) error) error {
+				for _, chunk := range tc.chunks {
+					if err := emit(chunk); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			url := speechServer(t, newTestStore(t), "pcm", "whole", llm, nil)
+			conn, _ := dialControl(t, url)
+			sendEnvelope(t, conn, Envelope{Type: FrameSessionStart})
+			id := sessionIDOf(t, expectEvent(t, conn, FrameSessionStatus))
+			sendEnvelope(t, conn, Envelope{Type: FrameChatSend, Data: ChatSendData{Text: "answer", TextOnly: true}})
+			accepted := expectEvent(t, conn, FrameChatAccepted).Data.(map[string]any)
+			want := []SnapshotMessage{{Role: "user", Text: "answer"}}
+			if tc.want == "" {
+				failure := expectEvent(t, conn, FrameError).Data.(map[string]any)
+				if failure["kind"] != "llm" || failure["session_id"] != id || failure["reply_id"] != accepted["reply_id"] ||
+					!strings.Contains(failure["message"].(string), "未收到回复") {
+					t.Fatalf("wrong generation failure: %+v", failure)
+				}
+			} else {
+				var got string
+				for len(got) < len(tc.want) {
+					got += expectEvent(t, conn, FrameLLMDelta).Data.(map[string]any)["text"].(string)
+				}
+				if got != tc.want {
+					t.Fatalf("reply = %q, want %q", got, tc.want)
+				}
+				expectEvent(t, conn, FrameLLMEnd)
+				want = append(want, SnapshotMessage{Role: "assistant", Text: tc.want})
+			}
+			_, snap := dialControl(t, url)
+			if snap.SessionID != id || !slices.Equal(snap.Messages, want) {
+				t.Fatalf("unexpected persisted turns: %+v", snap.Messages)
+			}
+		})
+	}
+}
+
 func TestReplyFallbackIsLimitedToFirstUnsentSegment(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode, result string

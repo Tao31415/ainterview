@@ -74,6 +74,7 @@ function provider({ detailedScores = false } = {}) {
     const { messages, model } = request;
     const system = messages[0].content;
     const turns = messages.slice(1).map((m) => m.content);
+    if (state.interceptChat?.(request, res)) return;
     let content = "OK";
     if (system.includes("evaluator")) {
       const result = gate();
@@ -387,6 +388,7 @@ async function verifyOpening(p, state, history, detail) {
   state.emptyOpening = true;
   await click(p, "开始会话");
   await visible(status, "未返回首题");
+  await visible(p.getByTestId("check-llm"), "未收到回复");
   const id = await currentID();
   assert.ok(id);
   assert.ok(await button(p, "发送").isDisabled());
@@ -399,6 +401,8 @@ async function verifyOpening(p, state, history, detail) {
   assert.deepEqual(state.speech, []);
   await click(p, "结束会话");
   await visible(p.getByTestId("current-score"), "无需评分");
+  assert.ok(await button(p, "开始会话").isDisabled());
+  await check(p, "llm");
   assert.deepEqual(
     (await detail(id)).messages.map((x) => x.text),
     ["首题 2 · 甲"],
