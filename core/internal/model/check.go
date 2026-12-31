@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/openai/openai-go"
+	"github.com/openai/openai-go/option"
 
 	"github.com/Tao31415/ainterview/core/internal/audio"
 	"github.com/Tao31415/ainterview/core/internal/config"
@@ -17,7 +18,14 @@ var ErrEmptyReply = errors.New("empty chat reply")
 
 // A preflight is one user-authorized request. Adapters with automatic
 // retries must distinguish it from regular conversation and scoring.
-type chatCheckKey struct{}
+type providerCheckKey struct{}
+
+func checkOptions(ctx context.Context) []option.RequestOption {
+	if ctx.Value(providerCheckKey{}) == true {
+		return []option.RequestOption{option.WithMaxRetries(0)}
+	}
+	return nil
+}
 
 // Check runs only the selected adapter. A silent sample can legitimately
 // produce an empty transcript. A chat reply or a PCM stream cannot be empty.
@@ -47,11 +55,11 @@ func (p *Providers) Check(ctx context.Context, kind string) string {
 	if address != "" && !config.ValidBaseURL(address) {
 		return "请修正服务地址（Base URL）并保存"
 	}
+	ctx = context.WithValue(ctx, providerCheckKey{}, true)
 	var err error
 	switch kind {
 	case "llm":
 		received := false
-		ctx = context.WithValue(ctx, chatCheckKey{}, true)
 		err = p.LLM.StreamChat(ctx, "Reply with OK.", []Message{{Role: "user", Content: "Connection check"}}, func(delta string) error {
 			if strings.TrimSpace(delta) != "" {
 				received = true

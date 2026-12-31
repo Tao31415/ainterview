@@ -58,11 +58,7 @@ func (c *LLMClient) StreamChat(ctx context.Context, system string, messages []Me
 			params.Messages = append(params.Messages, openai.UserMessage(m.Content))
 		}
 	}
-	var opts []option.RequestOption
-	if ctx.Value(chatCheckKey{}) == true {
-		opts = append(opts, option.WithMaxRetries(0))
-	}
-	stream := c.client.Chat.Completions.NewStreaming(ctx, params, opts...)
+	stream := c.client.Chat.Completions.NewStreaming(ctx, params, checkOptions(ctx)...)
 	defer stream.Close()
 
 	for stream.Next() {
