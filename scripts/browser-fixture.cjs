@@ -99,10 +99,13 @@ async function exercise(browser, scratch, mode, suite) {
   const backend = `http://${addr}`;
   let uiPort = await port();
   while (addr === `${host}:${uiPort}`) uiPort = await port();
-  const url = `http://${host}:${uiPort}/?audio=${mode}`;
+  const pageURL = new URL(`http://${host}:${uiPort}/`);
+  if (!suite.autoAudio) pageURL.searchParams.set("audio", mode);
+  const url = pageURL.href;
+  const providerURL = `http://${host}:${server.address().port}/v1`;
   const dir = path.join(scratch, mode);
   fs.mkdirSync(dir);
-  suite.seed?.(dir);
+  suite.seed?.(dir, providerURL);
   const configPath = path.join(dir, suite.configDir ?? "", "config.yaml");
   const env = {
     HOME: process.env.HOME,
@@ -122,6 +125,17 @@ async function exercise(browser, scratch, mode, suite) {
   const errors = [];
   ctx.on("page", (page) => page.on("pageerror", (e) => errors.push(e.message)));
   ctx.setDefaultTimeout(9000);
+  if (suite.autoAudio && mode === "pcm") {
+    await ctx.addInitScript(() => {
+      for (const name of [
+        "AudioEncoder",
+        "AudioDecoder",
+        "AudioData",
+        "EncodedAudioChunk",
+      ])
+        Reflect.deleteProperty(window, name);
+    });
+  }
   await ctx.addInitScript(suite.devices);
   const p = await ctx.newPage();
   suite.observe?.(p, state);
@@ -168,11 +182,7 @@ async function exercise(browser, scratch, mode, suite) {
       p.getByTestId("audio-format"),
       mode === "pcm" ? "PCM" : "Opus",
     );
-    await (suite.prepare ?? prepare)(
-      p,
-      `http://${host}:${server.address().port}/v1`,
-      suite.playback,
-    );
+    await (suite.prepare ?? prepare)(p, providerURL, suite.playback);
     const restart = async (onStop) => {
       await stop(core);
       await onStop?.();

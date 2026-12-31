@@ -57,6 +57,10 @@ function provider({ detailedScores = false } = {}) {
         }
         state.asr.push(pending);
         text = await pending.promise;
+        if (pending.reject)
+          return res
+            .writeHead(401, { "Content-Type": "application/json" })
+            .end('{"error":{"message":"synthetic-asr-diagnostic"}}');
       }
       res
         .writeHead(200, { "Content-Type": "application/json" })
@@ -436,16 +440,19 @@ async function verifyOpening(p, state, history, detail) {
   });
   await click(p, "开始会话");
   await visible(status, "语音合成失败");
+  await visible(p.getByTestId("check-tts"), "未通过");
   await visible(p, "麦克风权限被拒绝");
   const voiceID = await currentID();
   await visible(transcript, "首题 4 · 甲");
   assert.ok(await button(p, "发送").isEnabled());
   state.rejectSpeech = false;
+  await check(p, "tts");
   await p.evaluate(() => {
     window.failPlayback = true;
   });
   await click(p, "重试播报");
   await visible(status, "浏览器播放失败");
+  await visible(p.getByTestId("check-tts"), "可用");
   await p.evaluate(() => {
     window.failPlayback = false;
   });
