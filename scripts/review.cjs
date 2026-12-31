@@ -32,10 +32,18 @@ module.exports = async function verifyReview({
       .getByRole("button", { name: new RegExp(`^${name}`) })
       .first()
       .click();
-  const send = async (text, reply) => {
+  const send = async (text, reply, { partial = false } = {}) => {
     await p.getByPlaceholder("输入消息…").fill(text);
     await click(p, "发送");
     await visible(transcript, reply);
+    if (partial) return;
+    const id = await p
+      .getByTestId("active-practice")
+      .getAttribute("data-session");
+    await wait(async () => {
+      const turn = (await detail(id)).messages.at(-1);
+      return turn?.role === "assistant" && turn.text === reply;
+    }, "committed interviewer turn");
   };
   const end = async (index) => {
     await click(p, "结束会话");
@@ -78,6 +86,12 @@ module.exports = async function verifyReview({
     await wait(() => state.speech.includes(replies.get(text)), "spoken answer");
   }
   await click(p, "关闭麦克风");
+  if (!exporting) {
+    await p.reload();
+    await visible(p, "进行中 · 控制页");
+    await visible(transcript, spoken[1]);
+    await check(p, "llm");
+  }
   await send(extra, second);
   await send(last, "谢谢。");
   assert.ok(!(await transcript.innerText()).includes("<"));
@@ -222,10 +236,10 @@ module.exports = async function verifyReview({
   const two = "如何同步？";
   const partial = "能举一个例子吗？";
   state.reply = () => `<q>${one}</q><followup>${two}</followup>`;
-  await send(last, two);
+  await send(last, one + two);
   state.holdReply = { ...gate(), text: `<followup>${partial}</followup>` };
   state.reply = () => state.holdReply.text;
-  await send(last, partial);
+  await send(last, partial, { partial: true });
   state.reply = () => "收到。";
   await send("补充材料", "收到。");
   state.holdReply.release();
@@ -255,6 +269,21 @@ module.exports = async function verifyReview({
   assert.ok(!b.messages.some((m) => m.text === partial));
   await tab(panel, "待确认");
   await panel.getByRole("heading", { name: partial, exact: true }).waitFor();
+  const openSelection = async (text) => {
+    await click(panel, "从原文选题");
+    const field = panel.getByLabel("选取题面").filter({ visible: true });
+    await field.waitFor();
+    assert.deepEqual(
+      await field.evaluate((el) => [
+        el === document.activeElement,
+        el.value.slice(el.selectionStart, el.selectionEnd),
+      ]),
+      [true, text],
+    );
+    return field;
+  };
+  await openSelection(partial);
+  await tab(panel, "待确认");
   await click(panel, "确认为追问");
   await save();
   await panel.locator("select").first().selectOption(b.review.questions[2].id);
@@ -286,5 +315,142 @@ module.exports = async function verifyReview({
     "PASS",
     mode,
     "multi-question, repeated text, interrupted display, manual selection, isolation",
+  );
+
+  // An interviewer can put two distinct prompts inside one marker. The
+  // next answer needs confirmation, even if the page reconnects in between.
+  await click(p, "关闭历史详情");
+  await check(p, "llm");
+  await click(p, "开始会话");
+  await visible(transcript, first);
+  const lead = "🙂 你提到「离线同步」。\r\n";
+  const prompt = "🙂 为什么离线？\r\n如何同步?";
+  const reply = "断网时先写本地。";
+  state.reply = () => `${lead}<followup>${prompt}</followup>`;
+  await send(last, lead + prompt);
+  await p.reload();
+  await visible(p, "进行中 · 控制页");
+  await visible(transcript, prompt);
+  await check(p, "llm");
+  state.reply = () => "谢谢。";
+  await send(reply, "谢谢。");
+  const thirdID = await end(3);
+  const pending = await detail(thirdID);
+  assert.deepEqual(
+    pending.review.questions.map((q) => [q.text, q.state]),
+    [
+      [first, "active"],
+      [prompt, "pending"],
+    ],
+  );
+  assert.deepEqual(
+    pending.review.answers.map((a) => a.state),
+    ["assigned", "pending"],
+  );
+  assert.deepEqual(
+    state.scores[2].index.questions.map((q) => q.text),
+    [first],
+  );
+  await tab(panel, "待确认");
+  const ambiguous = panel.locator("[data-answer]");
+  await visible(ambiguous, "文字补充 · 待确认");
+  await visible(ambiguous, `上文 · ${lead}${prompt}`);
+  await visible(ambiguous, "下文 · 谢谢。");
+  await click(panel, "忽略片段");
+  await save();
+  const dismissed = panel.locator("summary").filter({ hasText: "已取消" });
+  await dismissed.click();
+  await click(panel, "恢复");
+  await save();
+  assert.deepEqual(
+    (await detail(thirdID)).review.questions,
+    pending.review.questions,
+  );
+  const field = await openSelection("🙂 为什么离线？\n如何同步?");
+  const originalPrompt = panel
+    .locator(".history-messages li")
+    .filter({ hasText: prompt });
+  const selectRange = async (text) => {
+    await field.focus();
+    await field.evaluate((el, text) => {
+      const start = el.value.indexOf(text);
+      if (start < 0) throw Error("question missing from original");
+      el.setSelectionRange(start, start + text.length);
+    }, text);
+    await click(originalPrompt, "标为追问");
+  };
+  const selectQuestion = async (text) => {
+    await selectRange(text);
+    assert.equal(
+      await panel.locator(".review-save p").first().textContent(),
+      `标为追问 · ${text}`,
+    );
+    await save();
+  };
+  // Select in reverse order. The textarea normalizes CRLF to LF, while
+  // the history must still point at the original Unicode code points.
+  await selectRange("\n");
+  await visible(originalPrompt, "题面不能只有空白");
+  assert.equal(await panel.locator(".review-save").count(), 0);
+  await selectQuestion("如何同步?");
+  await selectQuestion("为什么离线？");
+  const split = await detail(thirdID);
+  const activeQuestions = split.review.questions.filter(
+    (q) => q.state === "active",
+  );
+  assert.deepEqual(
+    activeQuestions.map((q) => q.text),
+    [first, "为什么离线？", "如何同步?"],
+  );
+  assert.deepEqual(split.review.answers, pending.review.answers);
+  // Restoring the old compound candidate would put the already split
+  // questions back in the pending list with no valid way to confirm them.
+  await tab(panel, "待确认");
+  await dismissed.click();
+  await click(panel, "恢复");
+  const [restore] = await Promise.all([
+    p.waitForResponse(
+      (r) =>
+        r.request().method() === "PUT" &&
+        r.url().endsWith(`/sessions/${thirdID}/review`),
+    ),
+    click(panel, "保存复盘"),
+  ]);
+  assert.equal(restore.status(), 400);
+  await visible(panel, "请先取消与这段原文重叠的题目");
+  await click(panel, "取消修改");
+  assert.deepEqual((await detail(thirdID)).review, split.review);
+  await ambiguous.locator("select").selectOption(activeQuestions[2].id);
+  await save();
+  const assigned = await detail(thirdID);
+  assert.deepEqual(assigned.review.answers, [
+    pending.review.answers[0],
+    {
+      ...pending.review.answers[1],
+      state: "assigned",
+      question_id: activeQuestions[2].id,
+    },
+  ]);
+  assert.deepEqual(assigned.messages, pending.messages);
+  assert.deepEqual(assigned.reports, pending.reports);
+  await restart();
+  await p.reload();
+  await row(thirdID).click();
+  await cards
+    .nth(2)
+    .getByRole("heading", { name: "如何同步?", exact: true })
+    .waitFor();
+  assert.deepEqual(await cards.locator("[data-answer] > p").allTextContents(), [
+    last,
+    reply,
+  ]);
+  await visible(cards.nth(1), "暂无已归属的回答");
+  await visible(cards.nth(2).locator("[data-answer]"), reply);
+  assert.deepEqual((await detail(thirdID)).review, assigned.review);
+  assert.equal(state.scores.length, 3);
+  console.log(
+    "PASS",
+    mode,
+    "ambiguous follow-up, live reconnect, Unicode selection, assignment after restart",
   );
 };

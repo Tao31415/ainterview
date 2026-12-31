@@ -305,17 +305,13 @@ func (r *Review) apply(tx *sql.Tx, id string, e ReviewEdit) error {
 		if q == nil || (e.Action == "restore" && q.State != "dismissed") || (e.Action == "confirm" && q.State != "pending") {
 			return ErrReviewInvalid
 		}
-		if e.Action == "restore" && q.Kind == "candidate" {
-			q.State = "pending"
-			return nil
-		}
 		if e.Action == "confirm" {
 			if e.Kind != "question" && e.Kind != "followup" {
 				return ErrReviewInvalid
 			}
 			q.Kind = e.Kind
 		}
-		return r.activate(*q)
+		return r.placeQuestion(*q)
 	case "mark":
 		if e.Kind != "question" && e.Kind != "followup" {
 			return ErrReviewInvalid
@@ -345,12 +341,14 @@ func (r *Review) apply(tx *sql.Tx, id string, e ReviewEdit) error {
 		if strings.TrimSpace(selected) == "" {
 			return ErrReviewInvalid
 		}
-		return r.activate(makeQuestion(e.MessageID, e.Fragment, e.Span, selected, "active"))
+		return r.placeQuestion(makeQuestion(e.MessageID, e.Fragment, e.Span, selected, "active"))
 	}
 	return ErrReviewInvalid
 }
 
-func (r *Review) activate(q Question) error {
+// A restored candidate must be possible to confirm. Once the original
+// passage has been split, its active subranges also block restoration.
+func (r *Review) placeQuestion(q Question) error {
 	for i := range r.Questions {
 		other := &r.Questions[i]
 		if other.MessageID != q.MessageID || other.Fragment != q.Fragment || other.End <= q.Start || other.Start >= q.End {
@@ -364,6 +362,9 @@ func (r *Review) activate(q Question) error {
 		}
 	}
 	q.State = "active"
+	if q.Kind == "candidate" {
+		q.State = "pending"
+	}
 	if old := r.question(q.ID); old != nil {
 		*old = q
 		return nil

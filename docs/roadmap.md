@@ -411,16 +411,19 @@ node scripts/verify-m1.cjs --sentences
 
 | 验收场景 | 本机核对内容 |
 | --- | --- |
-| 主动开场、两段语音和一行补充、临场追问 | 甲场恰有两题。两句普通回应没有产生新题。前三段归首题，最后一段归追问。检查完整原文、合成输入、评分输入和重启后的来源 |
+| 主动开场、两段语音和一行补充、临场追问 | 甲场说完两段后刷新重连，再发文字补充。历史恰有两题。两句普通回应没有产生新题。前三段归首题，最后一段归追问。检查完整原文、合成输入、评分输入和重启后的来源 |
 | 纯文字、多题及打断 | 乙场同一条回复里连问两题，重复文字按不同消息编号定位。已显示的中断片段进入待确认，确认后仍不补入评分。核对未回答题、人工选题、重启与甲场隔离 |
-| 两页编辑、取消与恢复 | 保留冲突选择，取消首题后仅原有三段回到待确认。恢复后逐段重新指定，已有总分和原文不变。桌面和 375px 宽度均能使用 |
+| 一段追问内有两问 | 丙场重连后作答。题面和回答均待确认，逐题评分索引只含首题。从带表情和 CRLF 换行的原文先选第二问、再选第一问。空白选区无法提交，恢复重叠题面返回 400。指定回答后重启，第二问独有该段回答，第一问留空，原文和原报告不变 |
+| 展示回执 | 双工通道连续中断三次生成，仅保留第二次确认展示的前缀。跨场、越界、倒退、过期和缺少回执均不补题。通过历史详情和模拟服务收到的请求检查原文、后续上下文及评分 |
+| 两页编辑、取消与恢复 | 保留冲突选择，取消首题后仅原有三段回到待确认。恢复后逐段重新指定，已有总分和原文不变。桌面和 375px 宽度均能使用。待确认题面和中断片段均可从原文选题 |
+| 快照送达时保存 | 让连接在客户端收到快照后暂缓完成写入，触发复盘变更。客户端先收到快照，再收到本场的 `review.changed`，不会漏掉通知 |
 | 旧历史与非法写入 | 旧发言来源未知，按码点拆分含表情符号的题面。拒绝跨场、越界、重叠、引用练习者原文和未结束会话。相同版本并发保存只有一个成功，重启后版本和归属一致 |
 
-按切片 27 的说明准备 Playwright。下列命令使用回环模型、临时 SQLite 数据库和合成输入。浏览器每条通道各 2 场。原有五组浏览器回归仍按切片 32 运行。
+**2026-12-31 本机复测**　Chromium 161.0.8219.4 在 Opus 和 PCM 各通过上述 3 场。使用回环模型、临时 SQLite 数据库和合成输入。[#34 第 5 项](https://github.com/Tao31415/ainterview/issues/34)仍缺真实成对数据，#35 保留依赖。按切片 27 的说明准备 Playwright，原有五组浏览器回归仍按切片 32 运行。
 
 ```sh
 (cd core && go test -race -shuffle=on -count=5 ./... && go test -race -tags=baseline ./...)
-(cd core && go test -race -shuffle=on -count=20 -run '^Test(ReplyQuestion|QuestionMarkers|ContextMarkers|ReviewLegacy)' ./cmd/core ./internal/interview ./internal/transport)
+(cd core && go test -race -shuffle=on -count=20 -run '^Test(ReplyQuestion|QuestionMarkers|ContextMarkers|Review)' ./cmd/core ./internal/interview ./internal/transport)
 (cd ui && node_modules/.bin/biome check . && node_modules/.bin/tsc -b && node_modules/.bin/vite build)
 ui/node_modules/.bin/biome check --config-path=ui scripts/
 node scripts/verify-m1.cjs --review

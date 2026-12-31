@@ -142,6 +142,7 @@ type checkEvent struct {
 		Message     string            `json:"message"`
 		Text        string            `json:"text"`
 		ID          string            `json:"session_id"`
+		ReplyID     uint32            `json:"reply_id"`
 		Status      string            `json:"status"`
 		ScoreStatus string            `json:"score_status"`
 		Attempt     int               `json:"score_attempt"`
@@ -150,9 +151,14 @@ type checkEvent struct {
 
 func connectCore(t *testing.T, base string, expectedIdleID ...string) (func(string, any), func(string) checkEvent, func()) {
 	t.Helper()
+	return connectCoreSocket(t, base+"/ws", expectedIdleID...)
+}
+
+func connectCoreSocket(t *testing.T, endpoint string, expectedIdleID ...string) (func(string, any), func(string) checkEvent, func()) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
-	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(base, "http")+"/ws", nil)
+	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(endpoint, "http"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

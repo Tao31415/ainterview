@@ -59,8 +59,20 @@ type View = "逐题复盘" | "待确认" | "完整原文";
 const source = { voice: "语音转录", text: "文字补充", unknown: "来源未知" };
 const views: View[] = ["逐题复盘", "待确认", "完整原文"];
 
-// A textarea gives a keyboard-accessible selection. DOM offsets count UTF-16
-// code units. Convert to code points before selecting a span on the Core.
+const textareaValue = (text: string) => text.replace(/\r\n?/g, "\n");
+
+// The textarea counts CRLF as one LF. Restore the original UTF-16 offsets
+// before slicing the preview and converting the selection to Core code points.
+function originalOffset(text: string, selectionOffset: number) {
+  let offset = selectionOffset;
+  let crlf = text.indexOf("\r\n");
+  while (crlf !== -1 && crlf < offset) {
+    offset++;
+    crlf = text.indexOf("\r\n", crlf + 2);
+  }
+  return offset;
+}
+
 function Extract({
   message,
   fragment,
@@ -70,53 +82,54 @@ function Extract({
   fragment: boolean;
   stage: (edit: Edit, summary: string) => void;
 }) {
-  const [selection, setSelection] = useState<{ start: number; end: number }>();
+  const field = useRef<HTMLTextAreaElement>(null);
+  const [empty, setEmpty] = useState(false);
   const text = message.text;
-  const range = selection ?? { start: 0, end: text.length };
-  const chosen = text.slice(range.start, range.end);
-  const mark = (kind: string) =>
+  function mark(kind: "question" | "followup") {
+    // Selection changes may still be queued when the button is clicked.
+    if (!field.current) return;
+    const { selectionStart, selectionEnd } = field.current;
+    const whole = selectionStart === selectionEnd;
+    const start = whole ? 0 : originalOffset(text, selectionStart);
+    const end = whole ? text.length : originalOffset(text, selectionEnd);
+    const chosen = text.slice(start, end);
+    if (!chosen.trim()) {
+      setEmpty(true);
+      return;
+    }
+    setEmpty(false);
     stage(
       {
         action: "mark",
         message_id: message.id,
         fragment,
         kind,
-        start: [...text.slice(0, range.start)].length,
-        end: [...text.slice(0, range.end)].length,
+        start: [...text.slice(0, start)].length,
+        end: [...text.slice(0, end)].length,
       },
       `标为${kind === "followup" ? "追问" : "面试题"} · ${chosen}`,
     );
+  }
   return (
     <details>
       <summary>从原文选取题面</summary>
-      <p className="note">选中一段文字，未选时使用整段。拆分前请先取消原题。</p>
+      <p className="note">
+        每次选中一道题，未选时使用整段。已确认的原题需先取消。
+      </p>
       <textarea
+        ref={field}
         readOnly
         aria-label="选取题面"
         rows={3}
-        value={text}
-        onSelect={(ev) => {
-          const el = ev.currentTarget;
-          setSelection(
-            el.selectionStart === el.selectionEnd
-              ? undefined
-              : { start: el.selectionStart, end: el.selectionEnd },
-          );
-        }}
+        value={textareaValue(text)}
+        onSelect={() => setEmpty(false)}
       />
+      {empty && <p role="alert">题面不能只有空白，请重新选取原文。</p>}
       <div className="review-actions">
-        <button
-          type="button"
-          disabled={!chosen.trim()}
-          onClick={() => mark("question")}
-        >
+        <button type="button" onClick={() => mark("question")}>
           标为面试题
         </button>
-        <button
-          type="button"
-          disabled={!chosen.trim()}
-          onClick={() => mark("followup")}
-        >
+        <button type="button" onClick={() => mark("followup")}>
           标为追问
         </button>
       </div>
@@ -225,7 +238,9 @@ export function ReviewPanel({
           await client.invalidateQueries({ queryKey });
         throw new Error(
           response.status === 400
-            ? "无法应用，请检查选区是否与已有题目重叠或目标是否仍有效。"
+            ? draft.edit.action === "restore"
+              ? "无法恢复。请先取消与这段原文重叠的题目，再恢复原题。"
+              : "无法应用，请检查选区是否与已有题目重叠或目标是否仍有效。"
             : response.status === 409
               ? "复盘已更新，请核对最新内容。"
               : "保存失败，请检查本机存储后重试。",
@@ -326,6 +341,38 @@ export function ReviewPanel({
       </div>
     );
   }
+  function originalLink(q: Question) {
+    const select = q.state === "pending";
+    function showOriginal() {
+      player.stop();
+      setCitation(undefined);
+      setView("完整原文");
+      requestAnimationFrame(() => {
+        const row = document.getElementById(`original-${q.message_id}`);
+        const field = row?.querySelector("textarea");
+        const details = field?.closest("details");
+        const text = q.fragment
+          ? fragments.get(q.message_id)
+          : messageByID.get(q.message_id)?.text;
+        if (select && field && details && text) {
+          // Use the recorded span, since the same words may occur twice.
+          const prefix = [...text].slice(0, q.start).join("");
+          const start = textareaValue(prefix).length;
+          details.open = true;
+          field.focus({ preventScroll: true });
+          field.setSelectionRange(start, start + textareaValue(q.text).length);
+          field.scrollIntoView({ block: "center" });
+          return;
+        }
+        row?.scrollIntoView({ block: "center" });
+      });
+    }
+    return (
+      <button type="button" onClick={showOriginal}>
+        {select ? "从原文选题" : "查看原文"}
+      </button>
+    );
+  }
   function dismiss(q: Question) {
     const n = review.answers.filter((a) => a.question_id === q.id).length;
     return (
@@ -413,21 +460,7 @@ export function ReviewPanel({
                   )}
                   <div className="review-actions">
                     {dismiss(q)}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        player.stop();
-                        setCitation(undefined);
-                        setView("完整原文");
-                        requestAnimationFrame(() =>
-                          document
-                            .getElementById(`original-${q.message_id}`)
-                            ?.scrollIntoView({ block: "center" }),
-                        );
-                      }}
-                    >
-                      查看原文
-                    </button>
+                    {originalLink(q)}
                   </div>
                 </article>
               );
@@ -457,6 +490,7 @@ export function ReviewPanel({
                       {kind === "question" ? "确认为面试题" : "确认为追问"}
                     </button>
                   ))}
+                  {originalLink(q)}
                   {dismiss(q)}
                 </div>
               </article>
