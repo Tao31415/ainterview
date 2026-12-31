@@ -3,16 +3,90 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
+	"github.com/Tao31415/ainterview/core/internal/config"
 	"github.com/Tao31415/ainterview/core/internal/session"
 	"github.com/Tao31415/ainterview/core/internal/storage"
 	"github.com/Tao31415/ainterview/core/internal/transport"
 )
+
+func TestReviewOnlyDisplayedPrefixSurvivesInterruption(t *testing.T) {
+	const shown = "🙂 为什么离线？"
+	const hidden = "如何同步？"
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req evaluation
+		if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Messages) == 0 {
+			http.Error(w, "missing messages", 400)
+			return
+		}
+		for _, m := range req.Messages {
+			if strings.Contains(m.Content, shown) || strings.Contains(m.Content, hidden) {
+				t.Error("interrupted question reached the next prompt or scoring")
+			}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		if strings.Contains(req.Messages[0].Content, "evaluator") {
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\ndata: [DONE]\n\n", `{"overall":81}`)
+			return
+		}
+		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", "<followup>"+shown+hidden+"</followup>")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(mock.Close)
+	cfg := config.Default()
+	cfg.LLM = config.LLMConfig{BaseURL: mock.URL + "/v1", Model: "local-dialog"}
+	base, _ := contextCore(t, t.TempDir(), cfg)
+	send, read, _ := connectCoreSocket(t, base+"/ws?reply_audio=1")
+	send("session.start", nil)
+	id := read("session.status").Data.ID
+	answer := func(text string) uint32 {
+		t.Helper()
+		send("chat.send", map[string]any{"text": text, "text_only": true})
+		ref := read("chat.accepted").Data.ReplyID
+		if delta := read("llm.delta").Data; ref == 0 || delta.ReplyID != ref || delta.Text != shown+hidden {
+			t.Fatal("expected both questions without control tags on the wire")
+		}
+		return ref
+	}
+	display := func(session string, ref uint32, n int) {
+		send("reply.displayed", map[string]any{"session_id": session, "reply_id": ref, "length": n})
+	}
+	prefix, full := len([]rune(shown)), len([]rune(shown+hidden))
+	first := answer("甲")
+	display("another-session", first, full)
+	display(id, first, full+1)
+	second := answer("乙")
+	display(id, first, full)
+	display(id, second, prefix)
+	display(id, second, prefix-1)
+	answer("丙")
+	display(id, second, full)
+	send("session.end", map[string]string{"session_id": id})
+	read("session.idle")
+	read("score.result")
+	var detail sessionDetailResponse
+	if err := json.Unmarshal(request(t, "GET", base+"/sessions/"+id, nil, 200), &detail); err != nil {
+		t.Fatal(err)
+	}
+	r := detail.Review
+	if len(detail.Messages) != 3 || r == nil || len(r.Answers) != 3 || len(r.Questions) != 1 || len(r.Fragments) != 1 {
+		t.Fatal("unexpected interrupted turns in history", r)
+	}
+	mid := detail.Messages[1].ID
+	q := r.Questions[0]
+	if r.Fragments[0] != (storage.Fragment{MessageID: mid, Text: shown}) || !q.Fragment ||
+		q.MessageID != mid || q.Text != shown || q.State != "pending" || q.Start != 0 || q.End != prefix {
+		t.Fatalf("wrong fragment or question: %+v", r)
+	}
+}
 
 func TestReviewLegacyEditConflictAndRestart(t *testing.T) {
 	dir := t.TempDir()
