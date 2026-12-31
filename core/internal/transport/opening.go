@@ -79,6 +79,7 @@ func (t *openingTask) generate(system string) {
 	case err != nil:
 		o.Text, o.Message = "failed", model.FailureMessage(err)
 	case question == "":
+		err = model.ErrEmptyReply
 		o.Text, o.Message = "failed", "模型未返回首题，请重试开场。"
 	default:
 		o.Text, o.Question = "ready", question
@@ -103,6 +104,11 @@ func (t *openingTask) generate(system string) {
 		v.mu.Unlock()
 	}
 	v.notifyOpening()
+	if err != nil {
+		// The opening state is shared and persisted. A provider failure
+		// belongs only to the live connection that requested the question.
+		v.providerFailure(t.ctx, t.id, "llm", err)
+	}
 	if o.Audio == "pending" {
 		go t.speak(question, o.PlaybackID)
 		return

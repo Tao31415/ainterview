@@ -264,6 +264,7 @@ func (v *voicePipeline) respond(in *input, conv session.Context, constraint inte
 		}
 	}
 	var markers interview.Markers
+	started := false
 	emit := func(delta string) error {
 		if delta == "" {
 			return nil
@@ -272,6 +273,15 @@ func (v *voicePipeline) respond(in *input, conv session.Context, constraint inte
 			return ctx.Err()
 		}
 		response.WriteString(delta)
+		// Hold leading whitespace until the first visible text. Keep it in
+		// valid replies so displayed offsets and question spans still match.
+		if !started {
+			if strings.TrimSpace(delta) == "" {
+				return nil
+			}
+			started = true
+			delta = response.String()
+		}
 		v.recordDelta(in, replyID, delta)
 		if err := v.writeEnv(ctx, Envelope{Type: FrameLLMDelta, Data: TurnTextData{SessionID: in.sessionID, ReplyID: replyID, Text: delta}}); err != nil {
 			return err
@@ -284,6 +294,12 @@ func (v *voicePipeline) respond(in *input, conv session.Context, constraint inte
 	err = v.llm.StreamChat(ctx, system, toModelMessages(messages), func(delta string) error { return emit(markers.Push(delta, false)) })
 	if err == nil {
 		err = emit(markers.Push("", true))
+	}
+	if !started {
+		response.Reset()
+		if err == nil {
+			err = model.ErrEmptyReply
+		}
 	}
 	if err != nil {
 		v.abortSpeech(ctx, speech, response.String())

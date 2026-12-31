@@ -12,6 +12,13 @@ import (
 	"github.com/Tao31415/ainterview/core/internal/config"
 )
 
+// ErrEmptyReply means a completed stream contained no visible reply.
+var ErrEmptyReply = errors.New("empty chat reply")
+
+// A preflight is one user-authorized request. Adapters with automatic
+// retries must distinguish it from regular conversation and scoring.
+type chatCheckKey struct{}
+
 // Check runs only the selected adapter. A silent sample can legitimately
 // produce an empty transcript. A chat reply or a PCM stream cannot be empty.
 // Only locally defined messages are returned to the browser.
@@ -44,6 +51,7 @@ func (p *Providers) Check(ctx context.Context, kind string) string {
 	switch kind {
 	case "llm":
 		received := false
+		ctx = context.WithValue(ctx, chatCheckKey{}, true)
 		err = p.LLM.StreamChat(ctx, "Reply with OK.", []Message{{Role: "user", Content: "Connection check"}}, func(delta string) error {
 			if strings.TrimSpace(delta) != "" {
 				received = true
@@ -51,7 +59,7 @@ func (p *Providers) Check(ctx context.Context, kind string) string {
 			return ctx.Err()
 		})
 		if err == nil && !received {
-			return "未收到回复，请检查模型名称和流式协议"
+			err = ErrEmptyReply
 		}
 	case "asr":
 		rate := cfg.VAD.SampleRate
@@ -89,6 +97,8 @@ func FailureMessage(err error) string {
 	var network net.Error
 	var status int
 	switch {
+	case errors.Is(err, ErrEmptyReply):
+		return "未收到回复，请检查模型名称和流式协议"
 	case errors.Is(err, errExpectedPCM):
 		return "未收到有效的 PCM 音频，请检查音色和输出格式"
 	case errors.Is(err, context.DeadlineExceeded):
