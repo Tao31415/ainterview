@@ -269,6 +269,21 @@ module.exports = async function verifyReview({
   assert.ok(!b.messages.some((m) => m.text === partial));
   await tab(panel, "待确认");
   await panel.getByRole("heading", { name: partial, exact: true }).waitFor();
+  const openSelection = async (text) => {
+    await click(panel, "从原文选题");
+    const field = panel.getByLabel("选取题面").filter({ visible: true });
+    await field.waitFor();
+    assert.deepEqual(
+      await field.evaluate((el) => [
+        el === document.activeElement,
+        el.value.slice(el.selectionStart, el.selectionEnd),
+      ]),
+      [true, text],
+    );
+    return field;
+  };
+  await openSelection(partial);
+  await tab(panel, "待确认");
   await click(panel, "确认为追问");
   await save();
   await panel.locator("select").first().selectOption(b.review.questions[2].id);
@@ -308,10 +323,11 @@ module.exports = async function verifyReview({
   await check(p, "llm");
   await click(p, "开始会话");
   await visible(transcript, first);
+  const lead = "🙂 你提到「离线同步」。\r\n";
   const prompt = "🙂 为什么离线？\r\n如何同步?";
   const reply = "断网时先写本地。";
-  state.reply = () => `<followup>${prompt}</followup>`;
-  await send(last, prompt);
+  state.reply = () => `${lead}<followup>${prompt}</followup>`;
+  await send(last, lead + prompt);
   await p.reload();
   await visible(p, "进行中 · 控制页");
   await visible(transcript, prompt);
@@ -338,7 +354,7 @@ module.exports = async function verifyReview({
   await tab(panel, "待确认");
   const ambiguous = panel.locator("[data-answer]");
   await visible(ambiguous, "文字补充 · 待确认");
-  await visible(ambiguous, `上文 · ${prompt}`);
+  await visible(ambiguous, `上文 · ${lead}${prompt}`);
   await visible(ambiguous, "下文 · 谢谢。");
   await click(panel, "忽略片段");
   await save();
@@ -350,13 +366,11 @@ module.exports = async function verifyReview({
     (await detail(thirdID)).review.questions,
     pending.review.questions,
   );
-  await tab(panel, "完整原文");
+  const field = await openSelection("🙂 为什么离线？\n如何同步?");
   const originalPrompt = panel
     .locator(".history-messages li")
     .filter({ hasText: prompt });
-  await originalPrompt.locator("summary").click();
   const selectRange = async (text) => {
-    const field = originalPrompt.getByLabel("选取题面");
     await field.focus();
     await field.evaluate((el, text) => {
       const start = el.value.indexOf(text);

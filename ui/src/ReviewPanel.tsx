@@ -59,6 +59,8 @@ type View = "逐题复盘" | "待确认" | "完整原文";
 const source = { voice: "语音转录", text: "文字补充", unknown: "来源未知" };
 const views: View[] = ["逐题复盘", "待确认", "完整原文"];
 
+const textareaValue = (text: string) => text.replace(/\r\n?/g, "\n");
+
 // The textarea counts CRLF as one LF. Restore the original UTF-16 offsets
 // before slicing the preview and converting the selection to Core code points.
 function originalOffset(text: string, selectionOffset: number) {
@@ -111,13 +113,15 @@ function Extract({
   return (
     <details>
       <summary>从原文选取题面</summary>
-      <p className="note">选中一段文字，未选时使用整段。拆分前请先取消原题。</p>
+      <p className="note">
+        每次选中一道题，未选时使用整段。已确认的原题需先取消。
+      </p>
       <textarea
         ref={field}
         readOnly
         aria-label="选取题面"
         rows={3}
-        value={text.replace(/\r\n?/g, "\n")}
+        value={textareaValue(text)}
         onSelect={() => setEmpty(false)}
       />
       {empty && <p role="alert">题面不能只有空白，请重新选取原文。</p>}
@@ -337,6 +341,38 @@ export function ReviewPanel({
       </div>
     );
   }
+  function originalLink(q: Question) {
+    const select = q.state === "pending";
+    function showOriginal() {
+      player.stop();
+      setCitation(undefined);
+      setView("完整原文");
+      requestAnimationFrame(() => {
+        const row = document.getElementById(`original-${q.message_id}`);
+        const field = row?.querySelector("textarea");
+        const details = field?.closest("details");
+        const text = q.fragment
+          ? fragments.get(q.message_id)
+          : messageByID.get(q.message_id)?.text;
+        if (select && field && details && text) {
+          // Use the recorded span, since the same words may occur twice.
+          const prefix = [...text].slice(0, q.start).join("");
+          const start = textareaValue(prefix).length;
+          details.open = true;
+          field.focus({ preventScroll: true });
+          field.setSelectionRange(start, start + textareaValue(q.text).length);
+          field.scrollIntoView({ block: "center" });
+          return;
+        }
+        row?.scrollIntoView({ block: "center" });
+      });
+    }
+    return (
+      <button type="button" onClick={showOriginal}>
+        {select ? "从原文选题" : "查看原文"}
+      </button>
+    );
+  }
   function dismiss(q: Question) {
     const n = review.answers.filter((a) => a.question_id === q.id).length;
     return (
@@ -424,21 +460,7 @@ export function ReviewPanel({
                   )}
                   <div className="review-actions">
                     {dismiss(q)}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        player.stop();
-                        setCitation(undefined);
-                        setView("完整原文");
-                        requestAnimationFrame(() =>
-                          document
-                            .getElementById(`original-${q.message_id}`)
-                            ?.scrollIntoView({ block: "center" }),
-                        );
-                      }}
-                    >
-                      查看原文
-                    </button>
+                    {originalLink(q)}
                   </div>
                 </article>
               );
@@ -468,6 +490,7 @@ export function ReviewPanel({
                       {kind === "question" ? "确认为面试题" : "确认为追问"}
                     </button>
                   ))}
+                  {originalLink(q)}
                   {dismiss(q)}
                 </div>
               </article>
