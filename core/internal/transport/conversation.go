@@ -218,12 +218,22 @@ type input struct {
 	source      *voicePipeline
 	kind        FrameType
 	text        string
-	err         error
+	asrErr      error
 	ready       bool
 	missing     string
 	reply       context.Context
 	cancelReply context.CancelFunc
 	textOnly    bool
+}
+
+// The page may reconnect as soon as it sees a provider error. Attempt to
+// persist the gap first, whether live publishing or finalization owns it.
+// Further progress and save retries must not invalidate a later recheck.
+func (in *input) reportASRFailure() {
+	if in.asrErr != nil {
+		in.source.providerFailure(in.lifetime, in.sessionID, "asr", in.asrErr)
+		in.asrErr = nil
+	}
 }
 
 func (c *Conversation) accept(v *voicePipeline, kind FrameType) *input {
@@ -274,12 +284,13 @@ func (c *Conversation) resolve(in *input, text string, err error, recording *aud
 		c.closing.expire()
 		return
 	}
-	in.text, in.err, in.ready = text, err, true
+	in.text, in.ready = text, true
 	in.recording = recording
 	if err == context.Canceled {
 		in.missing = "disconnected"
 	} else if err != nil {
 		in.missing = "recognition_failed"
+		in.asrErr = err
 	} else if in.kind == FrameAsrResult && strings.TrimSpace(text) == "" {
 		in.missing = "empty_transcript"
 	}
@@ -295,13 +306,12 @@ func (c *Conversation) resolve(in *input, text string, err error, recording *aud
 			if err := c.store.RecordGap(next.missing); err != nil {
 				next.source.fail(next.lifetime, next.sessionID, errors.New("暂时无法保存缺失原因，请检查本机存储。"))
 			}
+			next.reportASRFailure()
 			if next.missing == "empty_transcript" {
 				_ = next.source.writeEnv(next.lifetime, Envelope{Type: FrameError, Data: ErrorPayload{Kind: "empty_transcript", SessionID: next.sessionID, Message: "未识别到文字，请重新作答。"}})
-				continue
 			}
+			continue
 		}
-		if next.err != context.Canceled {
-			next.source.publish(next, next.kind, next.text, next.err)
-		}
+		next.source.publish(next)
 	}
 }

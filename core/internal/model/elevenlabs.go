@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -110,23 +109,5 @@ func (c *ElevenLabsTTS) StreamSynthesize(ctx context.Context, text string, onChu
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return httpError("elevenlabs", resp)
 	}
-	if err := validateAudioResponse(resp); err != nil {
-		return err
-	}
-	buf := make([]byte, 4096)
-	for {
-		n, readErr := resp.Body.Read(buf)
-		if n > 0 {
-			chunk := append([]byte(nil), buf[:n]...)
-			if err := onChunk(chunk); err != nil {
-				return err
-			}
-		}
-		if readErr == io.EOF {
-			return nil
-		}
-		if readErr != nil {
-			return fmt.Errorf("elevenlabs: read audio: %w", readErr)
-		}
-	}
+	return streamPCMResponse(resp, onChunk)
 }

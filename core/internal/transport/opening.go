@@ -254,12 +254,14 @@ func (t *openingTask) speak(question, playbackID string) {
 	if !t.current() {
 		return
 	}
+	if err == nil && !wrote {
+		err = model.ErrExpectedPCM
+	}
 	if err != nil {
 		v.finishPlayback("failed", "语音合成失败。"+model.FailureMessage(err))
-		return
-	}
-	if !wrote {
-		v.finishPlayback("failed", "未收到有效的语音，请检查合成配置。")
+		// finishPlayback cancels the opening task. The session is still
+		// active, and only the caller should invalidate its provider check.
+		v.providerFailure(v.lifetime, t.id, "tts", err)
 		return
 	}
 	data := map[string]string{"session_id": t.id, "playback_id": playbackID}

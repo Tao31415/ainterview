@@ -88,7 +88,7 @@ func (p *Providers) Check(ctx context.Context, kind string) string {
 			size = len(pcm)
 		}
 		if err == nil && (size == 0 || size%2 != 0) {
-			err = errExpectedPCM
+			err = ErrExpectedPCM
 		}
 	}
 	if err != nil {
@@ -107,7 +107,7 @@ func FailureMessage(err error) string {
 	switch {
 	case errors.Is(err, ErrEmptyReply):
 		return "未收到回复，请检查模型名称和流式协议"
-	case errors.Is(err, errExpectedPCM):
+	case errors.Is(err, ErrExpectedPCM):
 		return "未收到有效的 PCM 音频，请检查音色和输出格式"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "请求超时，请检查网络和服务地址后重试"

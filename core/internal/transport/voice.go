@@ -199,12 +199,8 @@ func (v *voicePipeline) chat(text string, textOnly bool) bool {
 	return true
 }
 
-func (v *voicePipeline) publish(in *input, kind FrameType, text string, err error) {
-	if err != nil {
-		v.providerFailure(in.lifetime, in.sessionID, "asr", err)
-		return
-	}
-	conv, err := v.commit(in.lifetime, in, "user", text, nil)
+func (v *voicePipeline) publish(in *input) {
+	conv, err := v.commit(in.lifetime, in, "user", in.text, nil)
 	if err != nil {
 		v.fail(in.lifetime, in.sessionID, err)
 		return
@@ -218,7 +214,7 @@ func (v *voicePipeline) publish(in *input, kind FrameType, text string, err erro
 	if v.framed && in.reply.Err() == nil {
 		replyID = nextReplyID.Add(1)
 	}
-	if err := v.writeEnv(in.lifetime, Envelope{Type: kind, Data: TurnTextData{SessionID: in.sessionID, ReplyID: replyID, Text: text}}); err != nil {
+	if err := v.writeEnv(in.lifetime, Envelope{Type: in.kind, Data: TurnTextData{SessionID: in.sessionID, ReplyID: replyID, Text: in.text}}); err != nil {
 		return
 	}
 	if in.reply.Err() == nil {

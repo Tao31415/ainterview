@@ -73,6 +73,24 @@ go test -race -count=1 ./internal/transport -run 'TestTransport(LateASR|SpeechDo
 | Deepgram 响应缺少候选列表或转录字段，合成服务声明返回 MP3 或 WAV | 识别和合成分别报告失败。恢复静音空转录和裸 PCM 后重试通过。浏览器覆盖缺少转录字段与 MP3，另两种响应由 WebSocket 用例覆盖 |
 | 在 Chromium 分别指定 `?audio=opus`、`?audio=pcm`，恢复授权后检查并练习 | 检查用的音轨及时释放。以合成信号和静音驱动一轮语音，出现转录和追问，下行音频进入播放队列，结束后音轨已停止 |
 
+**切片 24.5（[#55](https://github.com/Tao31415/ainterview/issues/55)）恢复授权后完成语音练习**　在 `1a531f3` 上，首题合成失败只更新开场状态，收尾时识别失败只记入缺失原因。两种情况都可能让对应模型仍显示「可用」。现在只有发起调用的连接收到对应的模型错误。只读页仍能看到开场或收尾结果。浏览器播放失败不会把合成服务标为未通过。
+
+OpenAI 兼容接口与 ElevenLabs 的正式合成请求曾接受空响应和奇数字节的 PCM。现在两个适配器共用流式读取逻辑。跨 HTTP 分块的 16 位样本会拼齐后再交给重采样器，流结束仍缺一个字节或全程没有音频则提示检查 PCM 格式。
+
+[浏览器专项](../scripts/verify-voice-practice.cjs)使用预置配置、隔离目录、真实 Core 和 Vite、静音 Chromium 与回环模拟服务。页面不带 `audio` 参数。保留 WebCodecs 时走 Opus，加载页面前移除四个音频接口时自动走 PCM。每条通道各连续练习两场。
+
+- 第一场拒绝麦克风并阻止播放，只检查对话生成，完成文字回答和追问。恢复权限并逐项检查后，原会话编号不变，检查音轨已释放，没有音频帧或新增会话。手动开麦后，用合成信号和静音驱动判停，核对一条转录、一条追问、下行音频的回复编号与播放调度。点击结束时停止排队的音源并释放音轨。
+- 第二场分别让首题合成、回答识别、追问合成和收尾识别失败。只有出错项转为「未通过」，修复后单独重试。首题重播不重复生成，追问合成失败仍保留文字，恢复后下一轮收到播放完成回执。两段识别缺失分别记在结束前和收尾阶段。
+- 每场核对评分服务收到的原文。刷新后按会话编号比对历史详情、完整原文、录音归属和报告中的送评发言编号。每条回答和追问各保存一次，检查样本未进入练习或评分，第二场结束后第一场详情不变。
+
+按[切片 27](#切片-27-和-m1-验收记录)准备浏览器依赖，在仓库根目录执行。脚本通过虚拟设备核对调度与停止，实际音量和外部模型识别质量仍待实测。
+
+```sh
+(cd core && go test -race -shuffle=on -count=1 ./internal/model ./internal/transport -run '^Test(TTS|ElevenLabs|Opening|TransportFinalization|TransportScoreRemembersMissingSpeechBeforeEnd)')
+node scripts/verify-voice-practice.cjs
+node scripts/verify-m1.cjs --opening
+```
+
 **切片 24.4（[#54](https://github.com/Tao31415/ainterview/issues/54)）语音识别与合成独立检查**　在 `e36eee7` 上，两项检查遇到 429 都会自动重试，第二次请求成功就掩盖了首次失败。兼容接口还会将数字型转录当成文字。现在三类模型检查均关闭 SDK 自动重试，正式练习和评分保留原策略。识别检查允许静音返回空字符串，拒绝缺失、空值或非字符串的转录字段。
 
 [双工回归](../core/cmd/core/checks_test.go)覆盖 OpenAI 兼容接口、Deepgram 和 ElevenLabs。缺少声道、候选列表或候选转录字段均未通过。合成仅接受非空、按 16 位样本对齐的裸 PCM，拒绝空数据、奇数字节以及声明为 MP3、WAV、HTML 或 JSON 的响应。

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -31,7 +32,7 @@ func TestTTSClientSynthesizesPCM(t *testing.T) {
 		}
 		gotInput, gotModel, gotVoice, gotFormat = body.Input, body.Model, body.Voice, body.ResponseFormat
 		w.Header().Set("Content-Type", "audio/pcm")
-		_, _ = w.Write([]byte{0x01, 0x02, 0x03})
+		_, _ = w.Write([]byte{0x01, 0x02, 0x03, 0x04})
 	}))
 	t.Cleanup(srv.Close)
 
@@ -48,8 +49,28 @@ func TestTTSClientSynthesizesPCM(t *testing.T) {
 	if gotInput != "hello" || gotModel != "tts-1" || gotVoice != "alloy" || gotFormat != "pcm" {
 		t.Fatalf("unexpected speech request: input=%q model=%q voice=%q format=%q", gotInput, gotModel, gotVoice, gotFormat)
 	}
-	if string(audioData) != string([]byte{0x01, 0x02, 0x03}) {
+	if !bytes.Equal(audioData, []byte{0x01, 0x02, 0x03, 0x04}) {
 		t.Fatalf("unexpected audio data: %v", audioData)
+	}
+}
+
+func TestTTSRejectsMissingOrTruncatedSamples(t *testing.T) {
+	for _, body := range []string{"", "abc"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "audio/pcm")
+			_, _ = w.Write([]byte(body))
+		}))
+		t.Cleanup(srv.Close)
+		cfg := config.TTSConfig{BaseURL: srv.URL, Voice: "test", Format: "pcm", SampleRate: 24000}
+		native, err := NewElevenLabsTTS(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, client := range []TTS{NewTTSClient(cfg), native} {
+			if _, err := client.Synthesize(t.Context(), "question"); !errors.Is(err, ErrExpectedPCM) {
+				t.Errorf("%T accepted %d PCM bytes: %v", client, len(body), err)
+			}
+		}
 	}
 }
 
@@ -67,10 +88,11 @@ func TestTTSClientStreamsPCM(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "audio/pcm")
-		_, _ = w.Write([]byte{0x01, 0x02})
+		// HTTP reads can split a 16-bit sample across chunks.
+		_, _ = w.Write([]byte{0x01, 0x02, 0x03})
 		flusher.Flush()
 		<-release
-		_, _ = w.Write([]byte{0x03, 0x04})
+		_, _ = w.Write([]byte{0x04})
 	}))
 	t.Cleanup(srv.Close)
 
@@ -90,13 +112,19 @@ func TestTTSClientStreamsPCM(t *testing.T) {
 	select {
 	case <-firstChunk:
 	case <-time.After(2 * time.Second):
+		close(release)
 		t.Fatalf("expected first audio chunk before response completes")
 	}
 	close(release)
 	if err := <-errCh; err != nil {
 		t.Fatalf("StreamSynthesize: %v", err)
 	}
-	if got := bytes.Join(chunks, nil); string(got) != string([]byte{0x01, 0x02, 0x03, 0x04}) {
+	for _, chunk := range chunks {
+		if len(chunk) == 0 || len(chunk)%2 != 0 {
+			t.Fatalf("incomplete sample forwarded for resampling: %v", chunk)
+		}
+	}
+	if got := bytes.Join(chunks, nil); !bytes.Equal(got, []byte{0x01, 0x02, 0x03, 0x04}) {
 		t.Fatalf("unexpected streamed audio: %v", got)
 	}
 }
