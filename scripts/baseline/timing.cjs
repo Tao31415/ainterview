@@ -1,3 +1,7 @@
+// AudioWorklet frame positions and browser callbacks are only approximately
+// aligned. Never use this tolerance for events on the same monotonic clock.
+const audioJitterMs = 12;
+
 // An uplink counter is local to one synthetic session. Never attribute an
 // arriving marker by wall time, callback order or the currently active row.
 function locate(groups, { group, frame }) {
@@ -238,8 +242,11 @@ function observeTurn(row, number, through, core, browser, split = false) {
 
 // Probe event times are browser timestamps, independent of render sample
 // positions. Use the clock envelope, not the audio association tolerance.
-function observeWire(row, events, core, browser) {
+function observeWire(group, index, core, browser) {
   const faults = new Set();
+  const row = group.turns[index];
+  const next = group.turns[index + 1];
+  const events = group.events.slice(row.cursor, next?.cursor);
   let uncertain = 0;
   const delivered = (sent, event, error) => {
     const delta = event?.at + browser.offset - sent;
@@ -247,6 +254,19 @@ function observeWire(row, events, core, browser) {
     else if (delta <= error) uncertain++;
   };
   const notices = events.filter((e) => e.kind === "barge-in");
+  // The probe schedules a future cue at the event cursor. Bound the audio
+  // origin even for failed or quiet stimuli. Ignore late status from the
+  // preceding reply when matching the first onset to the scheduled cue.
+  const ms = (frame) => (frame * 1000) / group.rate;
+  const cue = row.origin + ms(row.startFrame);
+  const previous = group.events[row.cursor - 1];
+  if (
+    !(cue >= browser.start && cue <= browser.end) ||
+    (previous && previous.at > cue) ||
+    (notices.length && notices[0].at < cue - audioJitterMs) ||
+    (!next && row.origin + ms(group.frame) > browser.end + audioJitterMs)
+  )
+    faults.add("clock_window");
   let onset = 0;
   for (const e of row.core) {
     const kind = { published: "asr.result", generated: "llm.done" }[e.kind];
@@ -279,7 +299,51 @@ function observeWire(row, events, core, browser) {
       );
     }
   }
-  return { faults: [...faults], uncertain };
+  return { faults: [...faults], uncertain, events };
+}
+
+// The interrupt fixture leaves the HTTP body open. No segment can finish.
+// The UI stops it synchronously on barge-in, before accepting the next reply.
+// Use event positions because distinct browser callbacks can have equal times.
+function heldPlayback(events, reply, cursor, interrupted) {
+  const wire = events.filter((e) => e.reply === reply);
+  const packets = wire.filter((e) => e.kind === "packet");
+  const audio = wire.filter((e) => e.kind.startsWith("audio."));
+  if (!packets.length || packets.some((e) => e.index !== 1)) return false;
+  if (!interrupted) return audio.length === 0;
+  const [ack] = audio;
+  const tail = events.slice(cursor);
+  const notice = tail.findIndex((e) => e.kind === "barge-in");
+  const accepted = tail.findIndex((e) => e.kind === "asr.result");
+  return (
+    audio.length === 1 &&
+    ack.kind === "audio.playback" &&
+    ack.index === 1 &&
+    ack.result === "unknown" &&
+    notice >= 0 &&
+    events.indexOf(packets.at(-1)) < cursor + notice &&
+    notice < tail.indexOf(ack) &&
+    tail.indexOf(ack) < accepted
+  );
+}
+
+// A 400 for the final stimulus produces no audio. The wire reports a single
+// error followed by the failed attempt, even after a whole-reply fallback.
+function failedPlayback(events, reply, fallback) {
+  const wire = events.filter((e) => e.reply === reply);
+  const [accepted, generated, error, end] = wire;
+  return (
+    wire.length === 4 &&
+    accepted.kind === "asr.result" &&
+    generated.kind === "llm.done" &&
+    error.kind === "error" &&
+    error.stage === "tts" &&
+    end.kind === "audio.reply.end" &&
+    end.result === "failed" &&
+    end.index === 1 &&
+    end.confirmed === 0 &&
+    (end.fallback ?? false) === fallback
+  );
 }
 
 // Verify the whole observation window before slicing it by turn. A missing
@@ -370,11 +434,14 @@ function checkGroup(
 }
 
 module.exports = {
+  audioJitterMs,
   locate,
   sync,
   clock,
   calibration,
   observeTurn,
   observeWire,
+  heldPlayback,
+  failedPlayback,
   checkGroup,
 };

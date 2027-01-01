@@ -484,3 +484,154 @@ test("pause controls need both rendered sound and confirmation of the final repl
     assert.ok(analyzeCase(g, 1, 600).issues.length, String(mutate));
   }
 });
+
+test("audio cues stay inside calibration and follow the previous browser event, even on a failed turn", () => {
+  for (const shift of [-60000, -1000, 60000]) {
+    const g = fixture();
+    g.turns[4].origin += shift;
+    const turns = measured(g);
+    assert.ok(turns[4].issues.includes("clock_window"));
+    assert.deepEqual(
+      turns.slice(0, 4).flatMap((t) => t.issues),
+      [],
+    );
+  }
+  const { analyzeCase } = require("./cases.cjs");
+  const paused = pauseCase();
+  paused.frame += 48000 * 60;
+  assert.ok(analyzeCase(paused, 1, 600).issues.includes("clock_window"));
+});
+
+// Reuse the interruption and failed-reply pair from the checked-in sample.
+// The pulse lasts 20 ms. For the quiet control, the held HTTP response only
+// closes after observation ends, and the full 1600 ms of audio drains.
+function pulseCase(name) {
+  const g = fixture();
+  const tone = name === "tone";
+  g.name = name;
+  g.turns = g.turns.slice(-2);
+  const [first, second] = g.turns;
+  g.events = g.events.slice(first.cursor);
+  second.cursor -= first.cursor;
+  first.cursor = 0;
+  g.windowEnd = second.origin + g.frame / 48 + 10;
+  first.requests[0].tailSilenceMs = 20;
+  const signal = g.spans[0].slice(-2);
+  signal[1][1] = second.startFrame + 20 * 48;
+  g.signal = signal;
+  g.spans = [signal.slice(0, tone ? 2 : 1), g.spans[1].slice(-1)];
+  const evidence = g.evidence;
+  evidence.answers = evidence.answers.slice(-2, tone ? undefined : -1);
+  evidence.review.length = evidence.answers.length;
+  evidence.scored.length = evidence.answers.length;
+  evidence.questions[0].answers.length = evidence.answers.length;
+  if (tone) {
+    const endpoint = second.core.find((e) => e.kind === "endpoint");
+    endpoint.through -= 15;
+    evidence.answers[1].audio.end_sample -= 15 * 320;
+  } else {
+    const [sound] = g.spans[1];
+    sound[1] = sound[0] + 1600 * 48;
+    first.requests[0].cancelled = g.windowEnd + 1;
+    g.events.length = second.cursor;
+    for (const key of ["core", "chat", "asr", "requests"]) second[key] = [];
+  }
+  for (const row of g.turns)
+    for (const e of [...row.core, ...row.chat, ...row.asr, ...row.requests])
+      e.input -= 3;
+  return g;
+}
+
+test("both pulse controls need real playback after the first packet and during the pulse", () => {
+  const { analyzeCase } = require("./cases.cjs");
+  for (const name of ["quiet", "tone"]) {
+    const g = pulseCase(name);
+    assert.deepEqual(analyzeCase(g, 1, 600).issues, []);
+    const sound = g.spans[1][0];
+    const shift = 200 * 48;
+    sound[0] -= shift;
+    if (name === "quiet") sound[1] -= shift;
+    assert.ok(analyzeCase(g, 1, 600).issues.includes("render"));
+  }
+  const g = pulseCase("quiet");
+  g.spans[1][0][1] = g.frame;
+  assert.ok(analyzeCase(g, 1, 600).issues.includes("natural_end"));
+});
+
+test("the held reply is acknowledged as unknown only after the interruption notice", () => {
+  const { analyzeCase } = require("./cases.cjs");
+  const tooEarly = (g) => {
+    const cursor = g.turns.at(-1).cursor;
+    const ack = g.events[cursor + 1];
+    assert.equal(ack.kind, "audio.playback");
+    // Browser callbacks can share a rounded timestamp. Event order still matters.
+    ack.at = g.events[cursor].at;
+    [g.events[cursor], g.events[cursor + 1]] = [ack, g.events[cursor]];
+  };
+  const paired = fixture();
+  tooEarly(paired);
+  assert.ok(measured(paired)[3].issues.includes("interrupted_segment"));
+  for (const mutate of [
+    tooEarly,
+    (g) => g.events.splice(g.turns[1].cursor + 1, 1),
+    (g) => {
+      g.events[g.turns[1].cursor + 1].result = "ready";
+    },
+  ]) {
+    const tone = pulseCase("tone");
+    mutate(tone);
+    assert.ok(analyzeCase(tone, 1, 600).issues.includes("interrupted_segment"));
+  }
+  const quiet = pulseCase("quiet");
+  quiet.events.push({
+    ...quiet.events.at(-1),
+    kind: "audio.playback",
+    result: "unknown",
+  });
+  assert.ok(analyzeCase(quiet, 1, 600).issues.includes("interrupted_segment"));
+});
+
+test("the failed reply after a strong pulse needs one terminal failure after the TTS error", () => {
+  const { analyzeCase } = require("./cases.cjs");
+  for (const mutate of [
+    (events) => events.pop(),
+    (events) => {
+      events.at(-1).result = "sent";
+    },
+    (events) => {
+      events.push({ ...events.at(-1) });
+    },
+    (events) => {
+      const end = events.pop();
+      end.at = events.at(-1).at;
+      events.splice(-1, 0, end);
+    },
+  ]) {
+    const g = pulseCase("tone");
+    mutate(g.events);
+    assert.ok(analyzeCase(g, 1, 600).issues.includes("failure_control"));
+    const paired = fixture();
+    mutate(paired.events);
+    assert.ok(measured(paired)[4].issues.includes("fallback"));
+  }
+});
+
+test("late status of the previous reply may arrive between scheduling and the next cue", () => {
+  const g = fixture();
+  const row = g.turns[1];
+  const status = g.events[--row.cursor];
+  assert.equal(status.kind, "audio.reply.status");
+  status.at = row.origin + row.startFrame / 48 - 25;
+  assert.deepEqual(
+    measured(g).flatMap((t) => t.issues),
+    [],
+  );
+});
+
+test("a tone cannot explain audio that stopped well before the interruption notice", () => {
+  const { analyzeCase } = require("./cases.cjs");
+  const g = pulseCase("tone");
+  const { cursor } = g.turns[1];
+  for (const event of g.events.slice(cursor, cursor + 2)) event.at += 200;
+  assert.ok(analyzeCase(g, 1, 600).issues.includes("interruption"));
+});

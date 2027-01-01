@@ -2,7 +2,10 @@
 // trust a previously saved summary when reading an observation file.
 const assert = require("node:assert/strict");
 const {
+  audioJitterMs: jitter,
   calibration,
+  failedPlayback,
+  heldPlayback,
   observeTurn,
   observeWire,
   checkGroup,
@@ -44,9 +47,6 @@ function analyzeGroup(
   const onset = turns.map(
     ({ startFrame }) => spans[0].find(([a]) => a >= startFrame)?.[0],
   );
-  // WebSocket events use the host clock, rendering uses sample indices.
-  // Allow a render quantum and callback jitter only for associating evidence.
-  const jitter = 12;
   const barge = events.filter((e) => e.kind === "barge-in");
   const clocks = traced ? calibration(group) : null;
   const groupFaults = traced
@@ -118,12 +118,7 @@ function analyzeGroup(
           (i > 0 || row.cursor === 0),
         "event_cursor",
       );
-      const wire = observeWire(
-        row,
-        events.slice(row.cursor, cursorEnd),
-        clocks.core,
-        clocks.browser,
-      );
+      const wire = observeWire(group, i, clocks.core, clocks.browser);
       for (const fault of [...groupFaults, ...wire.faults])
         requireValue(false, fault);
       timing.uncertain += wire.uncertain;
@@ -213,24 +208,28 @@ function analyzeGroup(
       );
       if (failure) {
         requireValue(
-          !packets.length &&
-            !segments.length &&
-            !acks.length &&
-            replies.length === 1 &&
-            final?.result === "failed" &&
-            !!final.fallback === split &&
-            (traced || requests.at(-1)?.at >= generated[0]),
+          traced
+            ? failedPlayback(events, id, split)
+            : !packets.length &&
+                !segments.length &&
+                !acks.length &&
+                replies.length === 1 &&
+                final?.result === "failed" &&
+                !!final.fallback === split &&
+                requests.at(-1)?.at >= generated[0],
           "fallback",
         );
       } else if (interrupt) {
         requireValue(
-          packets.length >= 1 &&
-            packets.every((e) => e.index === 1) &&
-            !segments.length &&
-            !replies.length &&
-            acks.length === 1 &&
-            acks[0].index === 1 &&
-            acks[0].result === "unknown",
+          traced
+            ? heldPlayback(events, id, cursorEnd, true)
+            : packets.length >= 1 &&
+                packets.every((e) => e.index === 1) &&
+                !segments.length &&
+                !replies.length &&
+                acks.length === 1 &&
+                acks[0].index === 1 &&
+                acks[0].result === "unknown",
           "interrupted_segment",
         );
       } else {

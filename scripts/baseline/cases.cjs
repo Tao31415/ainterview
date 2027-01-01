@@ -3,8 +3,11 @@ const assert = require("node:assert/strict");
 const { intact } = require("./evidence.cjs");
 const { samples } = require("./provider.cjs");
 const {
+  audioJitterMs,
   calibration,
   checkGroup,
+  failedPlayback,
+  heldPlayback,
   observeTurn,
   observeWire,
 } = require("./timing.cjs");
@@ -70,8 +73,8 @@ function analyzeCase(g, group, silence, seen) {
   for (const [i, row] of g.turns.entries()) {
     const through = g.turns[i + 1]?.uplink ?? g.uplink;
     const cursorEnd = g.turns[i + 1]?.cursor ?? g.events.length;
-    const events = g.events.slice(row.cursor, cursorEnd);
-    const wire = observeWire(row, events, core, browser);
+    const wire = observeWire(g, i, core, browser);
+    const { events } = wire;
     for (const fault of wire.faults) check(false, fault);
     uncertain += wire.uncertain;
     const notices = events.filter((e) => e.kind === "barge-in");
@@ -202,7 +205,7 @@ function analyzeCase(g, group, silence, seen) {
       acks.length === 1 &&
         acks[0].index === 1 &&
         acks[0].result === "ready" &&
-        acks[0].at >= first.origin + ms(stop) - 12,
+        acks[0].at >= first.origin + ms(stop) - audioJitterMs,
       "confirmation",
     );
     check(
@@ -239,6 +242,20 @@ function analyzeCase(g, group, silence, seen) {
   );
   const [begin, stop] = output[0] ?? [];
   const onset = input[1]?.[0];
+  const reply = first.requests[0]?.reply;
+  const packet = g.events.find((e) => e.kind === "packet" && e.reply === reply);
+  check(
+    heldPlayback(g.events, reply, second.cursor, tone),
+    "interrupted_segment",
+  );
+  // Both controls start with the same held response and 120 ms of silence.
+  // A pulse outside that sound cannot tell us whether it interrupted playback.
+  check(
+    begin > input[0]?.[1] &&
+      first.origin + ms(begin) - packet?.at >= 80 &&
+      signalStart <= stop,
+    "render",
+  );
   const cancelled = first.requests[0]?.cancelled;
   // Ending the test session also closes a held HTTP body. That close is
   // outside the observation window and is not a user interruption.
@@ -263,6 +280,9 @@ function analyzeCase(g, group, silence, seen) {
     "cancellation",
   );
   if (tone) {
+    const notice = g.events
+      .slice(second.cursor)
+      .find((e) => e.kind === "barge-in");
     check(
       Math.abs(ms(input[1]?.[1] - onset) - 20) < 1 &&
         Math.abs(ms(onset - second.startFrame)) < 1,
@@ -272,21 +292,25 @@ function analyzeCase(g, group, silence, seen) {
       begin < onset &&
         stop >= onset &&
         duration < 1580 &&
-        cancelled - browser.offset >= second.origin + ms(onset) - 12,
+        notice?.at <= second.origin + ms(stop) + audioJitterMs &&
+        cancelled - browser.offset >= second.origin + ms(onset) - audioJitterMs,
       "interruption",
     );
     check(
       second.requests.length === 1 &&
         second.requests[0].status === 400 &&
-        g.events.some(
-          (e) =>
-            e.kind === "error" &&
-            e.stage === "tts" &&
-            e.reply === second.requests[0].reply,
-        ),
+        failedPlayback(g.events, second.requests[0].reply, false),
       "failure_control",
     );
-  } else check(duration >= 1580 && second.requests.length === 0, "natural_end");
+  } else
+    check(
+      duration >= 1580 &&
+        duration <= 1620 &&
+        stop < g.frame &&
+        signalEnd <= stop &&
+        second.requests.length === 0,
+      "natural_end",
+    );
   return {
     ...result,
     aborted,
