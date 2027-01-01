@@ -103,6 +103,8 @@ Core 的 `GET /practice-configs` 和 `POST /practice-configs` 分别列出和创
 - **重试播报**。合成或播放失败时，仍可直接作答。作答前可以从头重听已保存的题目，已听过的部分也会重播。回答后重播入口关闭。
 - **断线恢复**。双击开始、刷新、重连和 Core 重启都不会自动重播或补发首题。开场中断时只重试未完成的阶段。只有首题而没有有效回答时结束，本场无需评分。
 
+**起音保护与短句限量**　在支持的 Core 上，新版页面默认开启这两项能力，实际状态显示在麦克风按钮下方。面试官播报时，短促声音会先让音量降低，连续约 60 ms 的发声才会打断。极短的人声也可能被忽略。需要原来的即时打断和逐句合成时，用 `?duplex=0` 打开练习页，已有查询参数时追加 `&duplex=0`。刷新会中断当前播报，建议在练习前切换。整段合成仍是默认选项。
+
 同一场只有一个控制页。其他页面显示「只读」，可以查看开场状态和历史，不能代为发言、重试或结束。控制页断开后，其他页面可点击「开始会话」接管原场。空闲时不接收练习输入。连续说两段时，第二次开口会打断面试官，前一段识别仍会继续。转录和文字补充按发言顺序显示，文字在收到 `chat.accepted` 后出现。
 
 点击「结束会话」会立即停麦、停播，面试官停止追问。Core 会把已收到但尚未判停的语音送去识别，并等待正在识别的发言。等待上限是首次收到结束请求后的 **5 秒**。页面显示待识别段数和剩余时间。收尾时不能发言或另开一场，刷新、重连和重复结束都不会延长等待。
@@ -122,7 +124,7 @@ Core 的 `GET /practice-configs` 和 `POST /practice-configs` 分别列出和创
 在「模型与语音 → 语音合成」选择「回复播报方式」，保存后从下一场生效。当前会话在刷新或 Core 重启后仍用原来的设置。主动开场始终整段播报。
 
 - **整段合成**（默认，`tts.playback_mode: whole`）等全文生成完再请求一次合成。
-- **短句合成**（`tts.playback_mode: sentence`）可以在后文生成期间播报第一句。每个短句单独请求合成，可能增加费用和句间停顿。开口或发文字都能打断。
+- **短句合成**（`tts.playback_mode: sentence`）可以在后文生成期间播报第一句。首句先合成，后文按播放进度合并和预取，仍可能比整段合成多发请求。开口或发文字都能打断。
 
 首句合成失败且尚未发出音频时，Core 会等全文完成，再尝试一次整段合成。已经播过一部分时，如果前面的段落都已确认播完，后面的段落还没发出音频，可点「从未播放段继续」。刷新后同一场仍可手动续播，无需开麦。播放边界不明或 Core 重启时，请阅读文字继续作答。详见[短句合成与续播规则](docs/adr/0034-sentence-playback.md)。
 
@@ -139,7 +141,9 @@ Core 的 `GET /practice-configs` 和 `POST /practice-configs` 分别列出和创
 
 ### 测量整段与短句合成的等待和打断
 
-要对比两种播报方式，运行 `node scripts/measure-baseline.cjs --compare`。用 `node scripts/measure-baseline.cjs --report docs/measurements/paired-playback.json` 可以离线复算[切片 32 的对照数据](docs/roadmap.md#切片-32-短句合成与-m2-验收)，查看各轮请求增量和两条通道的等待分布。
+验证新版起音保护和短句限量时，按 [ADR 0048](docs/adr/0048-duplex-playback.md) 运行 `node scripts/measure-duplex.cjs --runs 3 --out <新文件>`，再用 `--report <文件>` 离线核对。
+
+下列基线命令显式关闭两项新策略。要对比两种播报方式，运行 `node scripts/measure-baseline.cjs --compare`。用 `node scripts/measure-baseline.cjs --report docs/measurements/paired-playback.json` 可以离线复算[切片 32 的对照数据](docs/roadmap.md#切片-32-短句合成与-m2-验收)，查看各轮请求增量和两条通道的等待分布。
 
 在仓库根目录执行 `node scripts/measure-baseline.cjs --report docs/measurements/whole-utterance.json` 可离线复算随仓库提供的样本，仅依赖 Node.js。输出分别列出 Opus 和 PCM 的等待、判停、打断、失败轮次与合成请求数。
 
