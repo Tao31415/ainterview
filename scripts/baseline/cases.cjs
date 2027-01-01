@@ -34,7 +34,8 @@ function stimuli(name) {
 function analyzeCase(g, group, silence, seen) {
   const { core, browser } = calibration(g);
   const [first, second] = g.turns;
-  const issues = checkGroup(g, browser, seen);
+  const inputs = stimuli(g.name);
+  const issues = checkGroup(g, browser, inputs, seen);
   const check = (condition, reason) => {
     if (!condition && !issues.includes(reason)) issues.push(reason);
   };
@@ -58,7 +59,6 @@ function analyzeCase(g, group, silence, seen) {
       ),
     "session_evidence",
   );
-  const inputs = stimuli(g.name);
   check(g.turns.length === inputs.length, "turn_count");
   check(
     Number.isFinite(g.windowEnd) &&
@@ -181,6 +181,30 @@ function analyzeCase(g, group, silence, seen) {
       "stimulus",
     );
     check(ms(g.frame - end) >= 1500 && notices === 2, "observation");
+    // A premature endpoint can start an earlier reply which is interrupted
+    // by the second tone. Only the final reply must play to completion.
+    const reply = first.core.find(
+      (e) => e.kind === "published" && e.input === expected.length,
+    )?.reply;
+    const final = g.events.filter((e) => e.reply === reply);
+    const packet = final.find((e) => e.kind === "packet");
+    const acks = final.filter((e) => e.kind === "audio.playback");
+    const [begin, stop] = output.at(-1) ?? [];
+    check(
+      begin > end &&
+        first.origin + ms(begin) - packet?.at >= 80 &&
+        ms(stop - begin) >= 300 &&
+        ms(stop - begin) < 350 &&
+        output.length <= expected.length,
+      "render",
+    );
+    check(
+      acks.length === 1 &&
+        acks[0].index === 1 &&
+        acks[0].result === "ready" &&
+        acks[0].at >= first.origin + ms(stop) - 12,
+      "confirmation",
+    );
     check(
       early === Number(cut) &&
         delta.length === (cut ? 2 : 1) &&

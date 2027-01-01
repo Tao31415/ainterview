@@ -49,7 +49,9 @@ function analyzeGroup(
   const jitter = 12;
   const barge = events.filter((e) => e.kind === "barge-in");
   const clocks = traced ? calibration(group) : null;
-  const groupFaults = traced ? checkGroup(group, clocks.browser, seen) : [];
+  const groupFaults = traced
+    ? checkGroup(group, clocks.browser, samples, seen)
+    : [];
   return turns.map((row, i) => {
     const { sample, origin, startFrame, asr } = row;
     const timing = traced

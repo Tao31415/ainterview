@@ -195,7 +195,8 @@ function observeTurn(row, number, through, core, browser, split = false) {
       (r, i) =>
         dispatch[i + 2]?.at >= (split ? dispatch[1]?.at : generated?.at) &&
         (r.cancelled === undefined ||
-          (Number.isFinite(r.cancelled) &&
+          (row.sample === "interrupt" &&
+            Number.isFinite(r.cancelled) &&
             r.cancelled >= r.at &&
             r.cancelled <= core.throughNode)),
     ),
@@ -281,14 +282,67 @@ function observeWire(row, events, core, browser) {
   return { faults: [...faults], uncertain };
 }
 
+// Verify the whole observation window before slicing it by turn. A missing
+// pulse or a sound before the first stimulus would otherwise disappear.
+function validTracks(group, stimuli) {
+  const { spans, signal, turns, frame, rate } = group;
+  if (
+    !Number.isSafeInteger(frame) ||
+    !Number.isSafeInteger(group.uplink) ||
+    spans.length !== 2 ||
+    turns.length !== stimuli.length ||
+    ![...spans, signal].every(
+      (track) =>
+        Array.isArray(track) &&
+        track.every(
+          ([a, b], i) =>
+            Number.isSafeInteger(a) &&
+            Number.isSafeInteger(b) &&
+            a >= (track[i - 1]?.[1] ?? turns[0].startFrame) &&
+            a < b &&
+            b <= frame,
+        ),
+    )
+  )
+    return false;
+
+  // Check each voiced interval, including both sides of an internal pause.
+  // The lower-threshold track also includes the full seeded noise buffer.
+  const voiced = [];
+  const nonzero = [];
+  for (const [i, { speechMs, backgroundMs }] of stimuli.entries()) {
+    const start = turns[i].startFrame;
+    let at = start;
+    for (const [j, ms] of speechMs.entries()) {
+      const end = at + (ms * rate) / 1000;
+      if (j % 2 === 0 && ms > 0) {
+        voiced.push([at, end]);
+        if (!backgroundMs) nonzero.push([at, end]);
+      }
+      at = end;
+    }
+    if (backgroundMs) nonzero.push([start, at + (backgroundMs * rate) / 1000]);
+  }
+  const matches = (track, plan) =>
+    track.length === plan.length &&
+    track.every(
+      ([a, b], i) =>
+        Math.abs(a - plan[i][0]) < rate / 1000 &&
+        Math.abs(b - plan[i][1]) < rate / 1000,
+    );
+  return matches(spans[0], voiced) && matches(signal, nonzero);
+}
+
 // Request and reply counters are scoped to one Core process (one channel).
 // Replaying a previously valid pair of IDs in another row is still invalid.
 function checkGroup(
   group,
   browser,
+  stimuli,
   seen = { requests: new Set(), replies: new Set() },
 ) {
   const faults = new Set();
+  if (!validTracks(group, stimuli)) faults.add("audio_tracks");
   const replies = new Set();
   for (const row of group.turns) {
     for (const e of row.core) {

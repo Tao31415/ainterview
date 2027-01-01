@@ -425,3 +425,62 @@ test("browser delivery cannot precede its source outside the calibrated interval
   received.at = published.at - 1;
   assert.ok(measured(g)[0].issues.includes("wire_order"));
 });
+
+test("calibrated tracks require ordered sample ranges and every scheduled pulse", () => {
+  for (const mutate of [
+    (g) => {
+      g.spans[0][0][1] = g.spans[0][0][0] - 1;
+    },
+    (g) => {
+      // Keep the total stimulus length while shortening just the first tone.
+      g.spans[0][0][1] -= 4800;
+      g.signal[0][1] -= 4800;
+    },
+    (g) => g.spans[1].unshift([1, 200]),
+    (g) => g.signal.shift(),
+    (g) => g.signal.push([g.frame, g.frame + 1]),
+    (g) => {
+      g.spans[1][0][0] += 0.5;
+    },
+  ]) {
+    const g = fixture();
+    mutate(g);
+    assert.ok(
+      measured(g).some((t) => t.issues.length),
+      String(mutate),
+    );
+  }
+});
+
+test("a successful uninterrupted reply cannot include an HTTP cancellation", () => {
+  const g = fixture();
+  const r = g.turns[0].requests[0];
+  r.cancelled = r.at + 0.01;
+  assert.ok(measured(g)[0].issues.includes("synthesis"));
+  assert.equal(measured(g)[0].waitMs, null);
+});
+
+test("pause controls need both rendered sound and confirmation of the final reply", () => {
+  const { analyzeCase } = require("./cases.cjs");
+  for (const mutate of [
+    (g) => {
+      g.spans[1] = [];
+    },
+    (g) => {
+      g.spans[1][0][1] -= 4800;
+    },
+    (g) => {
+      g.signal = [];
+    },
+    (g) => {
+      g.events = g.events.filter((e) => e.kind !== "audio.playback");
+    },
+    (g) => {
+      g.events.find((e) => e.kind === "audio.playback").result = "unknown";
+    },
+  ]) {
+    const g = pauseCase();
+    mutate(g);
+    assert.ok(analyzeCase(g, 1, 600).issues.length, String(mutate));
+  }
+});
