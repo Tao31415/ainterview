@@ -145,6 +145,8 @@ Core 的 `GET /practice-configs` 和 `POST /practice-configs` 分别列出和创
 
 按[浏览器验收说明](docs/roadmap.md#切片-27-和-m1-验收记录)准备 Playwright 后，执行 `node scripts/measure-baseline.cjs` 会在临时环境重新测量，在 `data/` 保存带时间戳的 JSON。可用 `--runs 3` 指定每条通道的组数，`--out <新文件>` 指定输出。每组五轮，最后一轮故意令合成失败。正常练习不采集这些数据，命令不使用真实麦克风或付费模型。[样本与复测方法](docs/roadmap.md#切片-31-整段合成基线)说明了如何区分收包、起播与打断停播。真实提速待测。
 
+要复现句中停顿和短音误打断，单独运行 `node scripts/measure-baseline.cjs --cases --runs 3`。等上一条测量命令退出后再运行下一条。此处「偏离预期 0 场」表示重现了反例，仍可能看到提前截断和取消旧合成。用 `--report <记录文件>` 复算，详见 [计时、反例和慢写入验证](docs/adr/0033-whole-utterance-baseline.md#校准与反例复测)。
+
 有物理设备和真实服务商记录后，按 [M2 实测清单](docs/m2-acceptance.md)复算。可先用 `node scripts/measure-device.cjs --template data/m2-device.json` 离线生成空白记录。填好后执行 `node scripts/measure-device.cjs --report data/m2-device.json`，逐通道查看时延、错误和每轮请求增量。回环数据不能用于这项验收。
 
 ### 评分

@@ -210,6 +210,7 @@ func (c *Conversation) commit(ctx context.Context, in *input, role, text string,
 // ASR may run in parallel. Only publishing the user's words waits for the
 // previous input, never for the previous LLM or audio stream.
 type input struct {
+	trace       baselineInput
 	recording   *audio.Recording
 	mid         int64
 	origin      string

@@ -1,6 +1,15 @@
 // Rebuild every derived field from the capture, including failures. Never
 // trust a previously saved summary when reading an observation file.
 const assert = require("node:assert/strict");
+const {
+  audioJitterMs: jitter,
+  calibration,
+  failedPlayback,
+  heldPlayback,
+  observeTurn,
+  observeWire,
+  checkGroup,
+} = require("./timing.cjs");
 const { samples } = require("./provider.cjs");
 
 const round = (value) => Math.round(value * 1000) / 1000;
@@ -17,7 +26,17 @@ function distribution(values) {
   };
 }
 
-function analyzeGroup(group, number, synthesis = "whole", framed = false) {
+const { intact } = require("./evidence.cjs");
+const expected = samples.map((_, i) => i);
+
+function analyzeGroup(
+  group,
+  number,
+  synthesis = "whole",
+  framed = false,
+  traced = false,
+  seen = undefined,
+) {
   const { turns, spans, events, rate } = group;
   assert.equal(rate, 48000);
   assert.deepEqual(
@@ -28,13 +47,24 @@ function analyzeGroup(group, number, synthesis = "whole", framed = false) {
   const onset = turns.map(
     ({ startFrame }) => spans[0].find(([a]) => a >= startFrame)?.[0],
   );
-  // WebSocket events use the host clock, rendering uses sample indices.
-  // Allow a render quantum and callback jitter only for associating evidence.
-  const jitter = 12;
   const barge = events.filter((e) => e.kind === "barge-in");
+  const clocks = traced ? calibration(group) : null;
+  const groupFaults = traced
+    ? checkGroup(group, clocks.browser, samples, seen)
+    : [];
   return turns.map((row, i) => {
-    const { sample, origin, startFrame, endpoint, generated, requests, asr } =
-      row;
+    const { sample, origin, startFrame, asr } = row;
+    const timing = traced
+      ? observeTurn(
+          row,
+          number,
+          turns[i + 1]?.uplink ?? group.uplink,
+          clocks.core,
+          clocks.browser,
+          synthesis === "sentence",
+        )
+      : null;
+    const { endpoint, generated, requests } = timing ?? row;
     const next = turns[i + 1]?.startFrame ?? group.frame;
     const incoming = spans[0].filter(([a]) => a >= startFrame && a < next);
     const end = incoming.at(-1)?.[1];
@@ -54,16 +84,77 @@ function analyzeGroup(group, number, synthesis = "whole", framed = false) {
     const startAt = origin + ms(startFrame);
     const inputEnd = origin + ms(end);
     const playback = origin + ms(first);
-    const eventTimes = (kind) =>
-      events.filter(
-        (e) => e.kind === kind && e.at >= startAt && e.at < origin + ms(next),
-      );
+    // Origin estimates at adjacent emissions may overlap or leave a hole.
+    // Check each onset and published reply against the stimulus cursor.
+    // Audio and acknowledgements follow their reply across interruptions.
+    const cursorEnd = turns[i + 1]?.cursor ?? events.length;
+    const eventTimes = (kind) => {
+      if (!traced)
+        return events.filter(
+          (e) => e.kind === kind && e.at >= startAt && e.at < origin + ms(next),
+        );
+      if (["barge-in", "asr.result", "llm.done", "error"].includes(kind))
+        return events
+          .slice(row.cursor, cursorEnd)
+          .filter((e) => e.kind === kind);
+      return events.filter((e) => e.kind === kind && e.reply === timing.reply);
+    };
     const packet = eventTimes("packet")[0]?.at;
     const stages = eventTimes("error").map((e) => e.stage);
-    const issues = [];
+    const issues = timing?.faults ?? [];
     const requireValue = (condition, reason) => {
-      if (!condition) issues.push(reason);
+      if (!condition && !issues.includes(reason)) issues.push(reason);
     };
+    if (traced) {
+      requireValue(
+        intact(group.evidence, i, expected, timing, 600),
+        "session_evidence",
+      );
+      requireValue(
+        Number.isInteger(row.cursor) &&
+          row.cursor >= 0 &&
+          row.cursor < cursorEnd &&
+          cursorEnd <= events.length &&
+          (i > 0 || row.cursor === 0),
+        "event_cursor",
+      );
+      const wire = observeWire(group, i, clocks.core, clocks.browser);
+      for (const fault of [...groupFaults, ...wire.faults])
+        requireValue(false, fault);
+      timing.uncertain += wire.uncertain;
+      if (sample === "noise") {
+        const [from, through] =
+          group.signal?.find(([a]) => a >= startFrame) ?? [];
+        requireValue(
+          Math.abs(ms(from - startFrame)) < 1 &&
+            Math.abs(ms(through - end) - samples[i].backgroundMs) < 1 &&
+            through >= last &&
+            through < next,
+          "background",
+        );
+      }
+      requireValue(timing.input === i + 1, "input_id");
+      requireValue(
+        Number.isFinite(origin) &&
+          Number.isSafeInteger(startFrame) &&
+          Number.isSafeInteger(row.uplink) &&
+          row.uplink >= 0 &&
+          timing.through <= (turns[i + 1]?.uplink ?? group.uplink),
+        "observation",
+      );
+      requireValue(
+        timing.onsets === incoming.length &&
+          eventTimes("barge-in").length === timing.onsets,
+        "onset",
+      );
+      requireValue(
+        eventTimes("asr.result")[0]?.reply === timing.reply &&
+          eventTimes("asr.result")[0]?.at <= eventTimes("llm.done")[0]?.at &&
+          eventTimes("llm.done")[0]?.reply === timing.reply &&
+          eventTimes("error").every((e) => e.reply === timing.reply),
+        "reply_id",
+      );
+    }
     requireValue(!row.timeout, "timeout");
     requireValue(
       incoming.length === Math.ceil(samples[i].speechMs.length / 2) &&
@@ -74,10 +165,12 @@ function analyzeGroup(group, number, synthesis = "whole", framed = false) {
       "input",
     );
     requireValue(endpoint.length === 1 && endpoint[0] >= inputEnd, "endpoint");
-    requireValue(asr.length === 1 && asr[0] >= endpoint[0], "asr");
+    // Legacy files have only wall timestamps. Never reinterpret them with
+    // the calibrated capture's timing or forgive an inversion on replay.
+    if (!traced) requireValue(asr.length === 1 && asr[0] >= endpoint[0], "asr");
     requireValue(
       generated.length === 1 &&
-        generated[0] >= asr[0] &&
+        (traced || generated[0] >= asr[0]) &&
         eventTimes("llm.done").length === 1,
       "generation",
     );
@@ -85,7 +178,7 @@ function analyzeGroup(group, number, synthesis = "whole", framed = false) {
       requests.length === calls &&
         requests.every(
           (r, j) =>
-            r.at >= (split ? asr[0] : generated[0]) &&
+            (traced || r.at >= (split ? asr[0] : generated[0])) &&
             r.characters === characters &&
             (!framed ||
               (r.matches === true &&
@@ -115,24 +208,28 @@ function analyzeGroup(group, number, synthesis = "whole", framed = false) {
       );
       if (failure) {
         requireValue(
-          !packets.length &&
-            !segments.length &&
-            !acks.length &&
-            replies.length === 1 &&
-            final?.result === "failed" &&
-            !!final.fallback === split &&
-            requests.at(-1)?.at >= generated[0],
+          traced
+            ? failedPlayback(events, id, split)
+            : !packets.length &&
+                !segments.length &&
+                !acks.length &&
+                replies.length === 1 &&
+                final?.result === "failed" &&
+                !!final.fallback === split &&
+                requests.at(-1)?.at >= generated[0],
           "fallback",
         );
       } else if (interrupt) {
         requireValue(
-          packets.length >= 1 &&
-            packets.every((e) => e.index === 1) &&
-            !segments.length &&
-            !replies.length &&
-            acks.length === 1 &&
-            acks[0].index === 1 &&
-            acks[0].result === "unknown",
+          traced
+            ? heldPlayback(events, id, cursorEnd, true)
+            : packets.length >= 1 &&
+                packets.every((e) => e.index === 1) &&
+                !segments.length &&
+                !replies.length &&
+                acks.length === 1 &&
+                acks[0].index === 1 &&
+                acks[0].result === "unknown",
           "interrupted_segment",
         );
       } else {
@@ -189,7 +286,7 @@ function analyzeGroup(group, number, synthesis = "whole", framed = false) {
         playback + jitter < generated[0] && requests[0]?.at < generated[0],
         "late_first_sentence",
       );
-    if (sample === "long")
+    if (!traced && sample === "long")
       requireValue(generated[0] - asr[0] >= 240, "delayed_tail");
     const early = endpoint.filter(
       (at) => Number.isFinite(at) && at < inputEnd,
@@ -219,7 +316,12 @@ function analyzeGroup(group, number, synthesis = "whole", framed = false) {
       requireValue(!stages.length && requests[0]?.status === 200, "provider");
       // The provider prefixes every reply with 120 ms of silence.
       requireValue(
-        packet >= (split ? asr[0] : generated[0]) &&
+        packet >=
+          (traced
+            ? eventTimes(split ? "asr.result" : "llm.done")[0]?.at
+            : split
+              ? asr[0]
+              : generated[0]) &&
           playback - packet >= 80 &&
           first > end,
         "render",
@@ -251,6 +353,11 @@ function analyzeGroup(group, number, synthesis = "whole", framed = false) {
     requireValue(!falseInterrupt, "false_interrupt");
     requireValue(!early, "truncated");
     const ok = !failure && !issues.length;
+    const firstAck =
+      timing &&
+      events.find(
+        (e) => e.reply === timing.reply && e.kind === "audio.playback",
+      )?.at;
     const at = (value) =>
       Number.isFinite(value) ? round(value - origin) : null;
     return {
@@ -259,6 +366,23 @@ function analyzeGroup(group, number, synthesis = "whole", framed = false) {
       ok,
       issues,
       errors: stages,
+      ...(timing && {
+        onsets: timing.onsets,
+        notifications: eventTimes("barge-in").length,
+        stopped: Number(interruption !== null),
+        evidenceOK: !issues.includes("session_evidence"),
+        uncertain: timing.uncertain,
+        clockErrorMs: timing.errorMs,
+        originChangeMs: Math.abs(origin - turns[0].origin),
+        recognitionMs: timing.recognitionMs,
+        publishMs: timing.publishMs,
+        generationMs: timing.generationMs,
+        appendToOnsetMs: timing.appendToOnsetMs,
+        beforeFirstAck:
+          long && Number.isFinite(firstAck)
+            ? requests.filter((r) => r.at < firstAck).length
+            : null,
+      }),
       // All times relative to this turn's calibrated audio clock origin.
       speechEndMs: at(inputEnd),
       endpointMs: at(endpoint[0]),
@@ -283,7 +407,9 @@ function analyzeGroup(group, number, synthesis = "whole", framed = false) {
 }
 
 function summarize(data) {
-  assert.equal(data.schema, 1);
+  assert.ok(data.schema === 1 || data.schema === 3);
+  const traced = data.schema === 3;
+  if (traced) assert.equal(data.replyAudio, 1);
   assert.ok(
     data.synthesis === "whole" ||
       (data.synthesis === "sentence" && data.replyAudio === 1),
@@ -296,54 +422,89 @@ function summarize(data) {
   );
   const runs = data.channels[0].groups.length;
   assert.ok(runs > 0);
-  return data.channels.map(({ mode, groups, device, browser, models, vad }) => {
-    assert.ok(
-      device &&
-        browser &&
-        models?.llm &&
-        models.asr &&
-        models.tts &&
-        vad?.silence_ms,
-      "测量环境信息不完整",
-    );
-    assert.equal(groups.length, runs);
-    const turns = groups.flatMap((g, i) =>
-      analyzeGroup(g, i + 1, data.synthesis, data.replyAudio === 1),
-    );
-    const sum = (key) => turns.reduce((acc, t) => acc + t[key], 0);
-    const dist = (key) =>
-      distribution(turns.filter((t) => t.ok).map((t) => t[key]));
-    const success = turns.filter((t) => t.ok).length;
-    return {
-      mode,
-      total: turns.length,
-      success,
-      failed: turns.length - success,
-      invalid: turns.filter((t) => t.issues.length > 0).length,
-      missing: turns.filter(
-        (t) =>
-          t.speechEndMs === null ||
-          t.endpointMs === null ||
-          t.generatedMs === null ||
-          (t.sample !== "failure" && t.firstPlayMs === null) ||
-          (t.sample === "interrupt" &&
-            (t.bargeStartMs === null || t.oldStopMs === null)),
-      ).length,
-      wait: dist("waitMs"),
-      endpoint: dist("endpointDelayMs"),
-      interrupt: dist("interruptMs"),
-      falseInterrupt: sum("falseInterrupt"),
-      missed: sum("missed"),
-      early: sum("early"),
-      resumed: sum("resumed"),
-      requests: sum("requests"),
-      turns,
-    };
-  });
+  return data.channels.map(
+    ({ mode, groups, device, browser, models, vad, unmatched }) => {
+      assert.ok(
+        device &&
+          browser &&
+          models?.llm &&
+          models.asr &&
+          models.tts &&
+          vad?.silence_ms,
+        "测量环境信息不完整",
+      );
+      assert.equal(groups.length, runs);
+      assert.ok(!unmatched, "存在未关联的回环观测");
+      if (traced) {
+        assert.equal(vad.sample_rate, 16000);
+        assert.equal(vad.silence_ms, 600);
+      }
+      const seen = { requests: new Set(), replies: new Set() };
+      const turns = groups.flatMap((g, i) =>
+        analyzeGroup(
+          g,
+          i + 1,
+          data.synthesis,
+          data.replyAudio === 1,
+          traced,
+          seen,
+        ),
+      );
+      const sum = (key) => turns.reduce((acc, t) => acc + t[key], 0);
+      const dist = (key) =>
+        distribution(turns.filter((t) => t.ok).map((t) => t[key]));
+      const success = turns.filter((t) => t.ok).length;
+      return {
+        mode,
+        total: turns.length,
+        success,
+        failed: turns.length - success,
+        invalid: turns.filter((t) => t.issues.length > 0).length,
+        missing: turns.filter(
+          (t) =>
+            t.speechEndMs === null ||
+            t.endpointMs === null ||
+            t.generatedMs === null ||
+            (t.sample !== "failure" && t.firstPlayMs === null) ||
+            (t.sample === "interrupt" &&
+              (t.bargeStartMs === null || t.oldStopMs === null)),
+        ).length,
+        wait: dist("waitMs"),
+        endpoint: dist("endpointDelayMs"),
+        interrupt: dist("interruptMs"),
+        falseInterrupt: sum("falseInterrupt"),
+        missed: sum("missed"),
+        early: sum("early"),
+        resumed: sum("resumed"),
+        requests: sum("requests"),
+        ...(traced && {
+          onsets: sum("onsets"),
+          notifications: sum("notifications"),
+          stopped: sum("stopped"),
+          evidenceOK:
+            groups.length -
+            new Set(turns.filter((t) => !t.evidenceOK).map((t) => t.group))
+              .size,
+          timeouts: turns.filter((t) => t.issues.includes("timeout")).length,
+          uncertain: sum("uncertain"),
+          clockError: distribution(turns.map((t) => t.clockErrorMs)),
+          originChange: distribution(turns.map((t) => t.originChangeMs)),
+          recognition: dist("recognitionMs"),
+          publish: dist("publishMs"),
+          generation: dist("generationMs"),
+          appendToOnset: dist("appendToOnsetMs"),
+          beforeFirstAck: dist("beforeFirstAck"),
+        }),
+        turns,
+      };
+    },
+  );
 }
 // Require paired inputs, environments and sample counts before subtracting.
 function compare(data) {
-  assert.equal(data.schema, 2);
+  assert.ok(data.schema === 2 || data.schema === 4);
+  assert.equal(data.whole.schema, data.schema - 1);
+  assert.equal(data.sentence.schema, data.schema - 1);
   assert.equal(data.whole.synthesis, "whole");
   assert.equal(data.sentence.synthesis, "sentence");
   assert.equal(data.whole.replyAudio, 1);

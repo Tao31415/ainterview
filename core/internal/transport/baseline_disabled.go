@@ -2,4 +2,4 @@
 
 package transport
 
-func markBaseline(string) {}
+func (baselineInput) mark(string, uint32) {}

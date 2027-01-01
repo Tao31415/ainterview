@@ -1,7 +1,8 @@
 const http = require("node:http");
 const { setTimeout: delay } = require("node:timers/promises");
 
-const now = () => performance.timeOrigin + performance.now();
+const { locate } = require("./timing.cjs");
+const now = () => performance.now();
 const samples = [
   { name: "pause", speechMs: [180, 220, 180], backgroundMs: 0 },
   { name: "noise", speechMs: [320], backgroundMs: 1450 },
@@ -11,22 +12,44 @@ const samples = [
 ];
 
 function provider() {
-  const state = {};
+  const state = { groups: [] };
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    const row = state.row;
+    const header = req.headers["x-baseline-request"];
+    const [group, input, frame, replyID, id] = (header ?? "")
+      .split("/")
+      .map(Number);
+    const arrival = { group, input, frame, reply: replyID, id, at: now() };
+    const row = header ? locate(state.groups, arrival) : undefined;
+    if ((header || state.measuring) && !row) {
+      state.unmatched = true;
+      return res.writeHead(400).end();
+    }
     if (req.url === "/v1/audio/transcriptions") {
-      if (row) row.asr.push(now());
+      if (row) row.asr.push(arrival);
       res.writeHead(200, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ text: row?.sample ?? "" }));
     }
     const body = JSON.parse(Buffer.concat(chunks));
     if (req.url === "/v1/chat/completions") {
+      row?.chat.push(arrival);
       const system = body.messages[0].content;
       let reply = "OK";
       if (system.includes("evaluator")) {
+        const marker = "## Question index\n";
+        const index = system.includes(marker)
+          ? JSON.parse(system.split(marker).at(-1))
+          : null;
+        const evaluations = index?.questions.map((q) => ({
+          session_id: index.session_id,
+          question_id: q.question_id,
+          name: "depth",
+          status: "insufficient_evidence",
+          reason: "合成样本仅用于验证评分链路。",
+        }));
         reply = JSON.stringify({
+          evaluations,
           overall: 80,
           dimensions: [{ name: "depth", score: 80 }],
         });
@@ -50,7 +73,7 @@ function provider() {
     const failure = row?.sample === "failure";
     const interrupt = row?.sample === "interrupt";
     const request = {
-      at: now(),
+      ...arrival,
       ordinal: (row?.requests.length ?? 0) + 1,
       matches:
         body.input ===
@@ -76,15 +99,26 @@ function provider() {
       clearTimeout(timer);
       if (!res.writableEnded) request.cancelled = now();
     });
-    res.write(pcm);
+    // In the pulse controls the old sound must also be able to end
+    // naturally while HTTP stays open. Drain the final 20 ms Opus frame
+    // through the streaming resampler without adding any voiced samples.
+    if (["tone", "quiet"].includes(state.groups[group - 1]?.name)) {
+      request.tailSilenceMs = 20;
+      res.write(Buffer.concat([pcm, Buffer.alloc(48 * request.tailSilenceMs)]));
+    } else res.write(pcm);
   });
   return { server, state };
 }
 
-// These timestamps come from the actual segmenter and completed LLM stream,
-// not HTTP arrival or a browser notification after persistence.
+// Markers can arrive after a new turn has started, or after its HTTP call.
 function mark(state, line) {
-  const match = /^baseline (endpoint|generated) (\d+)$/.exec(line);
-  if (match && state.row) state.row[match[1]].push(Number(match[2]) / 1000);
+  if (line.startsWith("sync ")) {
+    state.onSync?.(Number(line.slice(5)));
+  } else if (line.startsWith("trace ")) {
+    const event = JSON.parse(line.slice(6));
+    const row = locate(state.groups, event);
+    if (row) row.core.push(event);
+    else state.unmatched = true;
+  }
 }
 module.exports = { provider, mark, samples };

@@ -2,7 +2,7 @@
 function devices() {
   if (location.protocol !== "http:") return;
   const NativeContext = window.AudioContext;
-  const stamp = () => performance.timeOrigin + performance.now();
+  const stamp = () => performance.now();
   const events = [];
   let uplink = 0;
   const record = ({ type, data }) => {
@@ -14,6 +14,7 @@ function devices() {
         "audio.playback",
         "audio.resume",
         "asr.result",
+        "llm.done",
       ].includes(type)
     )
       return;
@@ -69,10 +70,15 @@ function devices() {
         }
         const env = JSON.parse(data);
         record(env);
-        if (env.type === "barge-in" || env.type === "llm.done")
+        if (env.type === "barge-in")
           events.push({ kind: env.type, at: stamp() });
         if (env.type === "error")
-          events.push({ kind: "error", at: stamp(), stage: env.data.kind });
+          events.push({
+            kind: "error",
+            at: stamp(),
+            stage: env.data.kind,
+            reply: env.data.reply_id,
+          });
       });
     }
   };
@@ -140,12 +146,15 @@ function devices() {
     await ctx.resume();
     const rate = ctx.sampleRate;
     const spans = [[], []];
+    // A separate nonzero-input track proves the low-amplitude control
+    // reached the graph even though it never crosses the speech threshold.
+    const signal = [];
 
     let frame = 0;
     tap.port.onmessage = ({ data }) => {
       frame = data.through;
       for (const [channel, first, last] of data.ranges) {
-        const list = spans[channel];
+        const list = channel === 2 ? signal : spans[channel];
         const prev = list.at(-1);
         // Ignore zero crossings, preserve pauses and any resumption.
         if (prev && first - prev[1] < rate * 0.01) prev[1] = last;
@@ -183,10 +192,10 @@ function devices() {
         const origin = stamp() - ctx.currentTime * 1000;
         const startFrame = Math.round(ctx.currentTime * rate) + 2400;
         src.start(startFrame / rate);
-        return { origin, startFrame };
+        return { origin, startFrame, uplink, cursor: events.length };
       },
       snapshot() {
-        return { events, spans, frame, rate, uplink };
+        return { events, spans, signal, frame, rate, uplink };
       },
     };
   };
@@ -207,6 +216,12 @@ function worklet() {
         if (!samples) continue;
         let first = 0;
         let end = samples.length;
+        if (channel === 0) {
+          while (first < end && !samples[first]) first++;
+          while (end > first && !samples[end - 1]) end--;
+          if (end > first)
+            ranges.push([2, currentFrame + first, currentFrame + end]);
+        }
         while (first < end && Math.abs(samples[first]) < 0.01) first++;
         while (end > first && Math.abs(samples[end - 1]) < 0.01) end--;
         if (end > first)

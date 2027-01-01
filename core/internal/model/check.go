@@ -24,7 +24,7 @@ func checkOptions(ctx context.Context) []option.RequestOption {
 	if ctx.Value(providerCheckKey{}) == true {
 		return []option.RequestOption{option.WithMaxRetries(0)}
 	}
-	return nil
+	return loopbackOptions(ctx)
 }
 
 // Check runs only the selected adapter. A silent sample can legitimately

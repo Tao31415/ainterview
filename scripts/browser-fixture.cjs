@@ -108,12 +108,15 @@ async function exercise(browser, scratch, mode, suite) {
   suite.seed?.(dir, providerURL);
   const configPath = path.join(dir, suite.configDir ?? "", "config.yaml");
   const env = {
-    HOME: process.env.HOME,
+    HOME: suite.loopback ? scratch : process.env.HOME,
     PATH: process.env.PATH,
     TMPDIR: os.tmpdir(),
     // Trap accidental requests to unconfigured adapters' HTTPS defaults.
     // Go connects to loopback providers directly.
     HTTPS_PROXY: `http://${host}:${server.address().port}`,
+    ...(suite.loopback && {
+      BASELINE_PROVIDER: new URL(providerURL).host,
+    }),
     CORE_ADDR: addr,
     CORE_TARGET: backend,
     CORE_CONFIG: configPath,
@@ -148,8 +151,13 @@ async function exercise(browser, scratch, mode, suite) {
   const startCore = () => {
     core = spawn(`${scratch}/core`, [], {
       env,
-      stdio: ["ignore", suite.mark ? "pipe" : "ignore", "ignore"],
+      stdio: [
+        suite.loopback ? "pipe" : "ignore",
+        suite.mark ? "pipe" : "ignore",
+        "ignore",
+      ],
     });
+    if (suite.loopback) state.sync = () => core.stdin.write("sync\n");
     if (suite.mark) {
       require("node:readline")
         .createInterface({ input: core.stdout })
@@ -220,7 +228,9 @@ async function runBrowser(suite) {
       "go",
       [
         "build",
-        ...(suite.mark ? ["-tags=baseline"] : []),
+        ...(suite.mark
+          ? [suite.loopback ? "-tags=baseline,loopback" : "-tags=baseline"]
+          : []),
         "-o",
         `${scratch}/core`,
         "./cmd/core",

@@ -23,6 +23,7 @@ import (
 // synthesized by TTS and encoded to Opus for downlink playback (ADR 0008,
 // 0015, 0016, 0017).
 type voicePipeline struct {
+	trace         baselineStream
 	display       displayedReply
 	conn          *websocket.Conn
 	writeMu       sync.Mutex
@@ -81,6 +82,7 @@ func newVoicePipeline(
 // Decoder history, fractional PCM samples and unfinished speech belong to
 // exactly one session, even when the WebSocket is reused.
 func (v *voicePipeline) resetInput() error {
+	v.trace = baselineStream{}
 	v.partial = nil
 	v.readOnlyWarned = false
 	v.segmenter = audio.NewSegmenter(v.vadConfig)
@@ -137,6 +139,7 @@ func (v *voicePipeline) feed(ctx context.Context, frame []byte) {
 		v.mu.Unlock()
 		return
 	}
+	v.trace.beforeAppend()
 	start, err := v.store.AppendAudio(pcm)
 	v.mu.Unlock()
 	if err != nil {
@@ -144,15 +147,17 @@ func (v *voicePipeline) feed(ctx context.Context, frame []byte) {
 	}
 	onset, utterance := v.segmenter.Append(pcm, start)
 	if onset {
+		v.trace.onset()
 		if v.partial == nil {
 			v.partial = v.acceptInput(FrameAsrResult)
 		}
 		if v.partial != nil {
+			v.trace.bind(&v.partial.trace)
 			_ = v.writeEnv(v.partial.lifetime, Envelope{Type: FrameBargeIn, Data: SessionRef{SessionID: v.partial.sessionID}})
 		}
 	}
 	if len(utterance.PCM) > 0 && v.partial != nil {
-		markBaseline("endpoint")
+		v.trace.endpoint(v.partial.trace)
 		v.transcribe(utterance)
 	}
 }
@@ -162,7 +167,8 @@ func (v *voicePipeline) transcribe(utterance audio.Utterance) {
 	v.partial = nil
 	go func() {
 		recording := utterance.Recording
-		text, err := v.asr.Transcribe(in.lifetime, audio.EncodeWAV(utterance.PCM, recording.SampleRate))
+		text, err := v.asr.Transcribe(in.trace.context(in.lifetime, 0), audio.EncodeWAV(utterance.PCM, recording.SampleRate))
+		in.trace.mark("recognized", 0)
 		v.resolve(in, text, err, &recording)
 	}()
 }
@@ -214,6 +220,7 @@ func (v *voicePipeline) publish(in *input) {
 	if v.framed && in.reply.Err() == nil {
 		replyID = nextReplyID.Add(1)
 	}
+	in.trace.mark("published", replyID)
 	if err := v.writeEnv(in.lifetime, Envelope{Type: in.kind, Data: TurnTextData{SessionID: in.sessionID, ReplyID: replyID, Text: in.text}}); err != nil {
 		return
 	}
@@ -225,6 +232,7 @@ func (v *voicePipeline) publish(in *input) {
 			constraint = practice.Constraint()
 		}
 		sentence := v.store.ActivePlaybackMode() == "sentence"
+		in.reply = in.trace.context(in.reply, replyID)
 		go v.respond(in, conv, constraint, replyID, sentence)
 	}
 }
@@ -302,7 +310,7 @@ func (v *voicePipeline) respond(in *input, conv session.Context, constraint inte
 		v.replyFailure(ctx, in.sessionID, replyID, "llm", err)
 		return
 	}
-	markBaseline("generated")
+	in.trace.mark("generated", replyID)
 	_, err = v.commit(ctx, in, "assistant", response.String(), markers.Spans(response.String(), false))
 	if err != nil {
 		v.abortSpeech(ctx, speech, response.String())
