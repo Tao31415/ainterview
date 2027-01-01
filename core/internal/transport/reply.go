@@ -2,7 +2,7 @@ package transport
 
 import (
 	"context"
-	"encoding/binary"
+
 	"encoding/json"
 	"errors"
 	"log"
@@ -37,15 +37,18 @@ type ReplyState struct {
 // sending bytes, finished sending, or actually drained on the control page.
 type replySpeech struct {
 	ReplyState
-	owner     string
-	sentence  bool
-	segments  []string
-	full      string
-	generated bool
-	started   int
-	sent      int
-	wake      chan struct{}
-	stop      context.CancelFunc
+	owner              string
+	sentence           bool
+	segments           []string
+	window             *playbackWindow
+	claimed, batchSize int
+	full               string
+	generated          bool
+	started            int
+	delivered          int
+	sent               int
+	wake               chan struct{}
+	stop               context.CancelFunc
 }
 
 func (v *voicePipeline) beginSpeech(in *input, id uint32, sentence bool) *replySpeech {
@@ -59,6 +62,7 @@ func (v *voicePipeline) beginSpeech(in *input, id uint32, sentence bool) *replyS
 		ReplyState: ReplyState{ReplyRef: ReplyRef{in.sessionID, id}, Result: "sending", Attempt: 1},
 		sentence:   sentence, owner: v.ownerID, stop: cancel, wake: make(chan struct{}, 1),
 	}
+	r.resetWindow(v.duplex)
 	v.speech = r
 	v.saveNotice(r.SessionID, "restart", "")
 	go v.playSegments(ctx, r)
@@ -74,15 +78,12 @@ func (v *voicePipeline) enqueue(r *replySpeech, parts []string, full string, don
 	if v.speech != r || r.Result != "sending" {
 		return
 	}
-	r.segments = append(r.segments, parts...)
+	r.appendParts(parts)
 	if done {
 		r.generated = true
 		r.full = full
 	}
-	select {
-	case r.wake <- struct{}{}:
-	default:
-	}
+	r.signal()
 }
 
 // Only the consumer advances sent. The first failure must wait for a complete,
@@ -115,28 +116,25 @@ func (v *voicePipeline) playSegments(ctx context.Context, r *replySpeech) {
 			return
 		}
 		index := r.sent + 1
+		limited := r.window != nil
+		v.transitions.Unlock()
+		if limited {
+			if err := v.waitForCredit(ctx, r, 0); err != nil {
+				return
+			}
+		}
+		v.transitions.Lock()
+		if v.speech != r || ctx.Err() != nil {
+			v.transitions.Unlock()
+			return
+		}
+		r.claimed = index
 		text := r.segments[index-1]
 		v.transitions.Unlock()
 
 		emitted := false
 		failure = v.synthesize(ctx, text, func(ctx context.Context, chunk []byte) error {
-			if !emitted {
-				v.transitions.Lock()
-				if ctx.Err() != nil || v.speech != r {
-					v.transitions.Unlock()
-					return context.Canceled
-				}
-				// A failed write may still have reached the peer. Never
-				// infer that retry is safe after entering the first write.
-				r.started = index
-				emitted = true
-				v.transitions.Unlock()
-			}
-			data := make([]byte, 8+len(chunk))
-			binary.BigEndian.PutUint32(data, r.ReplyID)
-			binary.BigEndian.PutUint32(data[4:], uint32(index))
-			copy(data[8:], chunk)
-			return v.writeBinary(ctx, data)
+			return v.writeSegment(ctx, r, index, chunk, limited, &emitted)
 		})
 		if ctx.Err() != nil {
 			return
@@ -151,6 +149,9 @@ func (v *voicePipeline) playSegments(ctx context.Context, r *replySpeech) {
 				return
 			}
 			r.sent = index
+			if r.window != nil {
+				r.window.ends = append(r.window.ends, r.window.written)
+			}
 			r.SegmentIndex = index
 			r.TextLength = utf8.RuneCountInString(text)
 			err := v.writeEnv(ctx, Envelope{Type: FrameSegmentEnd, Data: r.ReplyState})
@@ -239,6 +240,7 @@ func (v *voicePipeline) audioControl(ctx context.Context, env Envelope) {
 		r.Result = "sending"
 		r.ResumeFrom = 0
 		r.Attempt++
+		r.resetWindow(v.duplex)
 		r.owner = v.ownerID
 		run, cancel := context.WithCancel(v.lifetime)
 		v.stopReply = cancel
@@ -251,6 +253,12 @@ func (v *voicePipeline) audioControl(ctx context.Context, env Envelope) {
 	if r.owner != v.ownerID || (r.Result != "sending" && r.Result != "sent" && r.Result != "waiting") {
 		return
 	}
+	if env.Type == FrameAudioProgress {
+		if v.duplex {
+			r.progress(data)
+		}
+		return
+	}
 	if data["segment_index"] != float64(r.Confirmed+1) {
 		return
 	}
@@ -261,6 +269,11 @@ func (v *voicePipeline) audioControl(ctx context.Context, env Envelope) {
 			return
 		}
 		r.Confirmed++
+		if w := r.window; w != nil {
+			w.played = max(w.played, w.ends[0])
+			w.ends = w.ends[1:]
+			r.signal()
+		}
 		v.updatePlayback(r)
 	case "unknown":
 		if r.Confirmed >= r.started {

@@ -75,6 +75,16 @@ func (s *Segmenter) Append(chunk []byte, start int64) (onset bool, utterance Utt
 	return false, Utterance{}
 }
 
+// VoicedSamples returns zero on silence, even before the endpoint. An
+// unconfirmed onset must be continuous. Append keeps the first frame and
+// the real recording offsets while the controller decides whether to accept.
+func (s *Segmenter) VoicedSamples() int {
+	if !s.vad.inSpeech {
+		return 0
+	}
+	return len(s.current.PCM) / 2
+}
+
 // Flush also handles ending the session before the silence threshold.
 func (s *Segmenter) Flush() Utterance {
 	u := s.current

@@ -65,13 +65,14 @@ func (s *baselineStream) beforeAppend() {
 
 func (s *baselineStream) onset() { s.onsetAt = tick() }
 
-func (s *baselineStream) bind(in *baselineInput) {
+func (s *baselineStream) bind(in *baselineInput, first *baselineStream) {
 	if in.Input == 0 {
 		s.Input++
 		*in = s.baselineInput
+		in.Frame = first.Frame
 	}
-	in.emit("append", 0, 0, s.appendAt)
-	in.emit("onset", 0, 0, s.onsetAt)
+	in.emit("append", 0, 0, first.appendAt)
+	in.emit("onset", 0, 0, first.onsetAt)
 }
 
 // Emit the actual endpoint packet independently of the stored audio range.

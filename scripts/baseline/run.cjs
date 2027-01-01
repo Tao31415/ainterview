@@ -19,7 +19,10 @@ async function group(p, state, detail, name) {
     .getByTestId("active-practice")
     .getAttribute("data-session");
   const start = await sync(p, state);
-  await p.evaluate((source) => window.beginSampleGroup(source), processor);
+  await p.evaluate(
+    ([source, measure]) => window.beginSampleGroup(source, measure),
+    [processor, state.measure],
+  );
   await click(p, "开启麦克风");
   await visible(p, "关闭麦克风");
   // Wait for the first live microphone frames, not just React's button.
@@ -116,7 +119,12 @@ async function group(p, state, detail, name) {
   });
 }
 
-async function collect(runs, playback = "whole", profile = null) {
+async function collect(
+  runs,
+  playback = "whole",
+  profile = null,
+  policy = null,
+) {
   const channels = [];
   await runBrowser({
     devices,
@@ -124,6 +132,7 @@ async function collect(runs, playback = "whole", profile = null) {
     provider,
     mark,
     loopback: true,
+    duplex: policy === true,
     seed(dir) {
       if (profile)
         fs.writeFileSync(
@@ -139,6 +148,12 @@ async function collect(runs, playback = "whole", profile = null) {
       if (config.tts.playback_mode !== playback)
         throw new Error("播报模式未生效");
       state.playback = playback;
+      state.measure = policy !== null;
+      state.duplex = policy === true;
+      await visible(
+        p.getByTestId("duplex-mode"),
+        state.duplex ? "已开启" : "已关闭",
+      );
       const channel = {
         mode,
         browser: `Chromium ${version}`,
@@ -169,6 +184,7 @@ async function collect(runs, playback = "whole", profile = null) {
     },
   });
   return {
+    ...(policy === null ? {} : { duplex: policy }),
     schema: profile ? "cases" : 3,
     synthesis: playback,
     replyAudio: 1,

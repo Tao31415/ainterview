@@ -66,9 +66,14 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 	log.Printf("transport: client connected %s", ownerID)
 
 	framed := r.URL.Query().Get("reply_audio") == "1"
+	duplex := framed && r.URL.Query().Get("duplex") == "1"
 	hello := Envelope{Type: FrameHello}
 	if framed {
-		hello.Data = map[string]int{"reply_audio": 1}
+		features := map[string]int{"reply_audio": 1}
+		if duplex {
+			features["duplex"] = 1
+		}
+		hello.Data = features
 	}
 	if err := writeEnvelope(ctx, conn, hello); err != nil {
 		log.Printf("transport: send hello: %v", err)
@@ -84,6 +89,7 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	v.framed = framed
+	v.duplex = duplex
 	s.checkController(ownerID)
 	s.transitions.Lock()
 	snapshot := s.snapshot(ctx, ownerID)
@@ -333,7 +339,12 @@ func (s *Server) handleFrame(ctx context.Context, v *voicePipeline, env Envelope
 		}
 	case "reply.displayed":
 		v.displayed(ctx, env)
-	case FrameAudioPlayback, FrameAudioResume:
+	case FrameCaptureStop:
+		data, _ := env.Data.(map[string]any)
+		if v.duplex && v.canWrite() && data["session_id"] == v.sessionID {
+			v.dropCandidate()
+		}
+	case FrameAudioPlayback, FrameAudioResume, FrameAudioProgress:
 		s.transitions.Lock()
 		v.audioControl(ctx, env)
 		s.transitions.Unlock()

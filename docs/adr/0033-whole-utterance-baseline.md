@@ -1,5 +1,7 @@
 # 用浏览器渲染出的声音测量整段合成基线
 
+新版页面默认协商[起音保护与短句限量](0048-duplex-playback.md)。未协商的连接和原有基线命令沿用下文规则。
+
 ## 范围
 
 [M2 切片 31](https://github.com/Tao31415/ainterview/issues/33) 记录现有语音回复的等待和打断。沿用 [ADR 0016](0016-asr-utterance-auto-drives-dialog.md) 的整句识别与 [ADR 0021](0021-tts-http-streaming-incremental-opus.md) 的增量下发。整段指对话模型生成全文后才发起一次合成，合成服务仍可分块返回音频。短句对照属于 [#34](https://github.com/Tao31415/ainterview/issues/34)。

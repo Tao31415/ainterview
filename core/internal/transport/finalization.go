@@ -56,6 +56,7 @@ func (s *Server) handleEnd(ctx context.Context, v *voicePipeline, env Envelope) 
 		v.readOnlyError(ctx, "当前页面不能结束会话。")
 		return
 	}
+	v.dropCandidate()
 	v.skipOpening(false)
 	f := &finalization{Server: s, deadline: received.Add(s.FinalizationTimeout)}
 	s.mu.Lock()

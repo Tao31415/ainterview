@@ -34,7 +34,7 @@ function stimuli(name) {
   ];
 }
 
-function analyzeCase(g, group, silence, seen) {
+function analyzeCase(g, group, silence, seen, duplex = false) {
   const { core, browser } = calibration(g);
   const [first, second] = g.turns;
   const inputs = stimuli(g.name);
@@ -45,8 +45,10 @@ function analyzeCase(g, group, silence, seen) {
   const ms = (frame) => (frame * 1000) / g.rate;
   check(core.valid && browser.valid, "clock");
   check(g.rate === 48000 && !g.turns.some((t) => t.timeout), "observation");
+  const strong = g.name === "tone";
+  const interrupt = strong && !duplex;
   const expected = second
-    ? g.name === "tone"
+    ? interrupt
       ? [3, 4]
       : [3]
     : silence === 360 && g.name === "pause420"
@@ -119,7 +121,7 @@ function analyzeCase(g, group, silence, seen) {
         chat: select(row.chat),
         // The harness ends the quiet session with its HTTP body still open.
         requests: requests.map((r) =>
-          g.name === "quiet" && r.cancelled > g.windowEnd
+          second && !interrupt && r.cancelled > g.windowEnd
             ? { ...r, cancelled: undefined }
             : r,
         ),
@@ -128,7 +130,10 @@ function analyzeCase(g, group, silence, seen) {
       for (const fault of timing.faults) check(false, fault);
       uncertain += timing.uncertain;
       check(timing.input === id && timing.through <= through, "input_id");
-      check(timing.onsets === (!second && ids.length === 1 ? 2 : 1), "onset");
+      check(
+        timing.onsets === (!second && ids.length === 1 && !duplex ? 2 : 1),
+        "onset",
+      );
       const byKind = (kind) =>
         events.filter((e) => e.kind === kind && e.reply === timing.reply);
       const accepted = byKind("asr.result");
@@ -183,7 +188,10 @@ function analyzeCase(g, group, silence, seen) {
         Math.abs(ms(end - first.startFrame) - 360 - gap) < 10,
       "stimulus",
     );
-    check(ms(g.frame - end) >= 1500 && notices === 2, "observation");
+    check(
+      ms(g.frame - end) >= 1500 && notices === (duplex && !cut ? 1 : 2),
+      "observation",
+    );
     // A premature endpoint can start an earlier reply which is interrupted
     // by the second tone. Only the final reply must play to completion.
     const reply = first.core.find(
@@ -232,7 +240,6 @@ function analyzeCase(g, group, silence, seen) {
       endpointAfterEndMs: delta,
     };
   }
-  const tone = g.name === "tone";
   const [signalStart, signalEnd] = g.signal?.[1] ?? [];
   check(
     g.signal?.length === 2 &&
@@ -245,7 +252,7 @@ function analyzeCase(g, group, silence, seen) {
   const reply = first.requests[0]?.reply;
   const packet = g.events.find((e) => e.kind === "packet" && e.reply === reply);
   check(
-    heldPlayback(g.events, reply, second.cursor, tone),
+    heldPlayback(g.events, reply, second.cursor, interrupt),
     "interrupted_segment",
   );
   // Both controls start with the same held response and 120 ms of silence.
@@ -267,19 +274,19 @@ function analyzeCase(g, group, silence, seen) {
       first.requests.length === 1 &&
       first.requests[0].status === 200 &&
       first.requests[0].tailSilenceMs === 20 &&
-      input.length === (tone ? 2 : 1) &&
+      input.length === (strong ? 2 : 1) &&
       ms(second.startFrame - begin) >= 160 &&
       ms(g.frame - second.startFrame) >= 1900,
     "stimulus",
   );
-  check(output.length === 1 && notices === (tone ? 2 : 1), "observation");
+  check(output.length === 1 && notices === (interrupt ? 2 : 1), "observation");
   check(
-    aborted === tone &&
-      second.asr.length === Number(tone) &&
-      endpoints(second).length === Number(tone),
+    aborted === interrupt &&
+      second.asr.length === Number(interrupt) &&
+      endpoints(second).length === Number(interrupt),
     "cancellation",
   );
-  if (tone) {
+  if (interrupt) {
     const notice = g.events
       .slice(second.cursor)
       .find((e) => e.kind === "barge-in");
@@ -316,7 +323,7 @@ function analyzeCase(g, group, silence, seen) {
     aborted,
     asr: second.asr.length,
     oldAudioMs: duration,
-    stopMs: tone ? ms(stop - onset) : null,
+    stopMs: interrupt ? ms(stop - onset) : null,
   };
 }
 

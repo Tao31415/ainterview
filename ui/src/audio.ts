@@ -10,10 +10,13 @@ const OPUS_BITRATE = 24000;
 
 export type AudioWireFormat = "opus" | "pcm";
 
+type Consumed = (samples: number) => void;
+
 export interface AudioPipe {
   start: () => Promise<void>;
   stop: () => void;
-  play: (data: ArrayBuffer) => void;
+  play: (data: ArrayBuffer, consumed?: Consumed) => void;
+  duck: () => void;
   stopPlayback: () => void;
   drainPlayback: () => Promise<void>;
   sealSegment: () => Promise<{ played: Promise<void> }>;
@@ -48,6 +51,7 @@ export function createAudioPipe(
   const format = preferredAudioFormat();
   let captureCtx: AudioContext | null = null;
   let playbackCtx: AudioContext | null = null;
+  let gain: GainNode | null = null;
   let stream: MediaStream | null = null;
   let workletNode: AudioWorkletNode | null = null;
   let encoder: AudioEncoder | null = null;
@@ -171,10 +175,25 @@ export function createAudioPipe(
     audioData.close();
   }
 
-  function ensurePlayback() {
+  // Apply gain on the render clock. Even if microphone delivery stalls,
+  // a suspected onset cannot leave this or a later reply muted.
+  function duck() {
+    if (!playbackCtx || !gain) return;
+    const now = playbackCtx.currentTime;
+    const volume = gain.gain;
+    volume.cancelScheduledValues(now);
+    volume.setValueAtTime(volume.value, now);
+    volume.linearRampToValueAtTime(0.25, now + 0.004);
+    volume.setValueAtTime(0.25, now + 0.08);
+    volume.linearRampToValueAtTime(1, now + 0.1);
+  }
+
+  function ensurePlayback(consumed?: Consumed) {
     if (!playbackCtx) {
       playbackCtx = new AudioContext();
       const ctx = playbackCtx;
+      gain = ctx.createGain();
+      gain.connect(ctx.destination);
       void ctx.resume().catch(() => {
         if (ctx === playbackCtx) playbackError();
       });
@@ -187,7 +206,7 @@ export function createAudioPipe(
             return;
           }
           try {
-            scheduleAudio(audioData);
+            scheduleAudio(audioData, consumed);
           } catch {
             playbackError();
           }
@@ -206,30 +225,32 @@ export function createAudioPipe(
     }
   }
 
-  function scheduleAudio(audioData: AudioData) {
+  function scheduleAudio(audioData: AudioData, consumed?: Consumed) {
     const frames = audioData.numberOfFrames;
     const samples = new Float32Array(frames);
     audioData.copyTo(samples, { planeIndex: 0, format: "f32-planar" });
     const sampleRate = audioData.sampleRate;
     audioData.close();
-    scheduleSamples(samples, sampleRate);
+    scheduleSamples(samples, sampleRate, consumed);
   }
 
   function scheduleSamples(
     samples: Float32Array<ArrayBuffer>,
     sampleRate: number,
+    consumed?: Consumed,
   ) {
-    if (!playbackCtx || samples.length === 0) return;
+    if (!playbackCtx || !gain || samples.length === 0) return;
     const buffer = playbackCtx.createBuffer(1, samples.length, sampleRate);
     buffer.copyToChannel(samples, 0);
     const source = playbackCtx.createBufferSource();
     source.buffer = buffer;
-    source.connect(playbackCtx.destination);
+    source.connect(gain);
     const segment = pendingSources;
     segment.add(source);
     source.onended = () => {
+      if (!scheduledSources.delete(source)) return;
       segment.delete(source);
-      scheduledSources.delete(source);
+      consumed?.(Math.round(buffer.duration * WIRE_SAMPLE_RATE));
       for (const check of fences) check(false);
     };
     scheduledSources.add(source);
@@ -239,21 +260,21 @@ export function createAudioPipe(
     nextPlayTime = startAt + buffer.duration;
   }
 
-  function play(data: ArrayBuffer) {
+  function play(data: ArrayBuffer, consumed?: Consumed) {
     if (format === "pcm") {
       const samples = Math.floor(data.byteLength / 2);
       if (samples === 0) return;
-      ensurePlayback();
+      ensurePlayback(consumed);
       const view = new DataView(data);
       const pcm = new Float32Array(samples);
       for (let i = 0; i < samples; i++) {
         pcm[i] = view.getInt16(i * 2, true) / 0x8000;
       }
-      scheduleSamples(pcm, WIRE_SAMPLE_RATE);
+      scheduleSamples(pcm, WIRE_SAMPLE_RATE, consumed);
       return;
     }
     if (!hasWebCodecsAudio()) return;
-    ensurePlayback();
+    ensurePlayback(consumed);
     if (!decoder) return;
     const chunk = new EncodedAudioChunk({
       type: "key",
@@ -303,6 +324,10 @@ export function createAudioPipe(
 
   function stopPlayback() {
     playbackEpoch++;
+    if (gain) {
+      gain.gain.cancelScheduledValues(0);
+      gain.gain.value = 1;
+    }
     pendingSources = new Set();
     hasSamples = false;
     for (const check of fences) check(true);
@@ -340,9 +365,10 @@ export function createAudioPipe(
     captureCtx = null;
     playbackCtx?.close();
     playbackCtx = null;
+    gain = null;
   }
 
-  return { start, stop, play, stopPlayback, drainPlayback, sealSegment };
+  return { start, stop, play, duck, stopPlayback, drainPlayback, sealSegment };
 }
 
 // Check the actual capture setup without sending or retaining microphone data.

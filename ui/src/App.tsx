@@ -59,6 +59,7 @@ export default function App() {
   const openingRef = useRef<Opening | undefined>(undefined);
   const player = useRef<ReturnType<typeof openingPlayer> | null>(null);
   const framed = useRef(false);
+  const [duplex, setDuplex] = useState(false);
   const replyID = useRef(0);
   const playback = useRef<ReturnType<typeof replyPlayer> | null>(null);
   const playbackOnly = useRef<AudioPipe | null>(null);
@@ -93,6 +94,7 @@ export default function App() {
       onRetakeStarted.current = undefined;
       readiness.disconnect();
       framed.current = false;
+      setDuplex(false);
       clearReply();
       activeRef.current = false;
       stopOpening();
@@ -149,7 +151,7 @@ export default function App() {
     setReply(undefined);
   }
 
-  function startReply(id: number, from: number) {
+  function startReply(id: number, from: number, attempt = 1) {
     stopReply();
     // An explicit resume after reloading the control page needs no mic.
     if (!audioPipeRef.current)
@@ -159,7 +161,15 @@ export default function App() {
       );
     const pipe = audioPipeRef.current ?? playbackOnly.current;
     if (pipe)
-      playback.current = replyPlayer(sessionRef.current, id, from, pipe, send);
+      playback.current = replyPlayer(
+        sessionRef.current,
+        id,
+        from,
+        pipe,
+        send,
+        attempt,
+        duplex && mode === "sentence",
+      );
   }
 
   function resumeAudio() {
@@ -171,7 +181,7 @@ export default function App() {
     )
       return;
     const { session_id, reply_id, resume_from, attempt } = reply;
-    startReply(reply_id, resume_from);
+    startReply(reply_id, resume_from, attempt + 1);
     setReply({ ...reply, result: "sending" });
     send({
       type: "audio.resume",
@@ -315,6 +325,11 @@ export default function App() {
   }
 
   function stopAudio() {
+    if (duplex && activeRef.current && audioPipeRef.current)
+      send({
+        type: "audio.capture.stop",
+        data: { session_id: sessionRef.current },
+      });
     stopReply();
     audioPipeRef.current?.stop();
     audioPipeRef.current = null;
@@ -429,8 +444,11 @@ export default function App() {
       return;
     }
     if (env.type === "hello") {
-      framed.current =
-        (env.data as { reply_audio?: number } | undefined)?.reply_audio === 1;
+      const capabilities = env.data as
+        | { reply_audio?: number; duplex?: number }
+        | undefined;
+      framed.current = capabilities?.reply_audio === 1;
+      setDuplex(framed.current && capabilities?.duplex === 1);
       return;
     }
     if (env.type === "provider.result") {
@@ -486,6 +504,31 @@ export default function App() {
         setEvents((prev) => [...prev, env]);
       }
       applyOpening(data, false);
+      return;
+    }
+    if (env.type === "audio.duck") {
+      const target = env.data as {
+        session_id: string;
+        playback_id?: string;
+        reply_id?: number;
+        attempt?: number;
+      };
+      if (
+        !duplex ||
+        !activeRef.current ||
+        target.session_id !== sessionRef.current
+      )
+        return;
+      const openingPlayer = player.current;
+      const replyPlayer = playback.current;
+      if (openingPlayer && target.playback_id === openingPlayer.id)
+        openingPlayer.duck();
+      if (
+        replyPlayer &&
+        target.reply_id === replyPlayer.id &&
+        target.attempt === replyPlayer.attempt
+      )
+        replyPlayer.duck();
       return;
     }
     if (env.type === "opening.audio.end") {
@@ -809,8 +852,13 @@ export default function App() {
                 {micOn ? "关闭麦克风" : "开启麦克风"}
               </button>
             </div>
+            {connected && (
+              <p className="hint" data-testid="duplex-mode">
+                起音保护与短句限量 · {duplex ? "已开启" : "已关闭"}
+              </p>
+            )}
             <p className="note" data-testid="barge-in">
-              打断触发：{bargeInCount > 0 ? `已触发 ${bargeInCount} 次` : "无"}
+              起音通知 · {bargeInCount > 0 ? `已触发 ${bargeInCount} 次` : "无"}
             </p>
             {budgetError ? (
               <p className="error" role="alert" data-testid="context-error">

@@ -101,6 +101,7 @@ async function exercise(browser, scratch, mode, suite) {
   while (addr === `${host}:${uiPort}`) uiPort = await port();
   const pageURL = new URL(`http://${host}:${uiPort}/`);
   if (!suite.autoAudio) pageURL.searchParams.set("audio", mode);
+  if (suite.duplex === false) pageURL.searchParams.set("duplex", "0");
   const url = pageURL.href;
   const providerURL = `http://${host}:${server.address().port}/v1`;
   const dir = path.join(scratch, mode);

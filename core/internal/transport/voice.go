@@ -42,6 +42,8 @@ type voicePipeline struct {
 	constraint     interview.Constraint
 	pcmMode        bool
 	framed         bool
+	duplex         bool
+	candidate      *onsetCandidate
 	pcmUplink      *audio.StreamResampler
 	partial        *input
 	respCancel     context.CancelFunc
@@ -83,6 +85,7 @@ func newVoicePipeline(
 // exactly one session, even when the WebSocket is reused.
 func (v *voicePipeline) resetInput() error {
 	v.trace = baselineStream{}
+	v.candidate = nil
 	v.partial = nil
 	v.readOnlyWarned = false
 	v.segmenter = audio.NewSegmenter(v.vadConfig)
@@ -146,13 +149,34 @@ func (v *voicePipeline) feed(ctx context.Context, frame []byte) {
 		log.Printf("transport: persist audio: %v", err)
 	}
 	onset, utterance := v.segmenter.Append(pcm, start)
+	first := &v.trace
 	if onset {
 		v.trace.onset()
+	}
+	if v.duplex && onset && v.partial == nil && v.candidate == nil {
+		if target := v.duckTarget(); target != nil {
+			v.candidate = &onsetCandidate{first: v.trace}
+			_ = v.writeEnv(ctx, Envelope{Type: FrameDuck, Data: target})
+		}
+	}
+	if c := v.candidate; c != nil {
+		samples := v.segmenter.VoicedSamples()
+		if samples == 0 {
+			v.dropCandidate()
+			return
+		}
+		// The streaming PCM resampler may retain one sample between frames.
+		if samples+1 < v.sampleRate*60/1000 {
+			return
+		}
+		first, onset, v.candidate = &c.first, true, nil
+	}
+	if onset && (!v.duplex || v.partial == nil) {
 		if v.partial == nil {
 			v.partial = v.acceptInput(FrameAsrResult)
 		}
 		if v.partial != nil {
-			v.trace.bind(&v.partial.trace)
+			v.trace.bind(&v.partial.trace, first)
 			_ = v.writeEnv(v.partial.lifetime, Envelope{Type: FrameBargeIn, Data: SessionRef{SessionID: v.partial.sessionID}})
 		}
 	}
@@ -200,6 +224,7 @@ func (v *voicePipeline) chat(text string, textOnly bool) bool {
 	if in == nil {
 		return false
 	}
+	v.dropCandidate()
 	in.textOnly = textOnly
 	v.resolve(in, text, nil, nil)
 	return true

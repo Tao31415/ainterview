@@ -27,6 +27,13 @@ function provider() {
       return res.writeHead(400).end();
     }
     if (req.url === "/v1/audio/transcriptions") {
+      if (row && state.measure) {
+        // Only derived lengths of the synthetic input leave the fixture.
+        const body = Buffer.concat(chunks);
+        const wav = body.indexOf("RIFF");
+        if (wav >= 0 && body.toString("ascii", wav + 8, wav + 12) === "WAVE")
+          arrival.samples = body.readUInt32LE(wav + 40) / 2;
+      }
       if (row) row.asr.push(arrival);
       res.writeHead(200, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ text: row?.sample ?? "" }));
@@ -78,7 +85,15 @@ function provider() {
       matches:
         body.input ===
         (row?.sample === "long"
-          ? "请举例说明。".repeat(state.playback === "sentence" ? 1 : 30)
+          ? "请举例说明。".repeat(
+              state.playback !== "sentence"
+                ? 30
+                : state.duplex &&
+                    row.requests.length >= 1 &&
+                    row.requests.length <= 7
+                  ? 4
+                  : 1,
+            )
           : "请继续。"),
       status: failure ? 400 : 200,
       characters: Array.from(body.input).length,
@@ -91,6 +106,9 @@ function provider() {
     for (let i = 24 * 120; i < pcm.length / 2; i++)
       pcm.writeInt16LE(Math.round(5000 * Math.sin(i * 0.13)), 2 * i);
     res.writeHead(200, { "Content-Type": "audio/pcm" });
+    // Keep the same 30 natural pauses and 13.2 s timeline in both arms.
+    if (state.measure && row?.sample === "long" && request.matches)
+      return res.end(Buffer.concat(Array(request.characters / 6).fill(pcm)));
     if (!interrupt) return res.end(pcm);
     // Leave the HTTP response unfinished while the browser has queued
     // playable audio. A barge-in must cancel both independently.
