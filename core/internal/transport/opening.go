@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -16,11 +17,12 @@ import (
 // openingTask belongs to one connection and session. Only transitions may
 // install, invalidate or publish it, including after a provider reload.
 type openingTask struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	id     string
-	owner  *voicePipeline
-	sent   bool
+	ctx     context.Context
+	cancel  context.CancelFunc
+	id      string
+	owner   *voicePipeline
+	sent    bool
+	audible atomic.Bool
 }
 
 const openingTooLong = "开场提示超过 8,192 个字符，请精简角色、评分维度或题目库后重新开始。"
@@ -247,7 +249,13 @@ func (t *openingTask) speak(question, playbackID string) {
 		if len(data) > 0 {
 			wrote = true
 		}
-		return v.writeBinary(ctx, data)
+		if err := v.writeBinary(ctx, data); err != nil {
+			return err
+		}
+		if wrote {
+			t.audible.Store(true)
+		}
+		return nil
 	})
 	v.transitions.Lock()
 	defer v.transitions.Unlock()

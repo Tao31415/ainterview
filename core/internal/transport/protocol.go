@@ -7,6 +7,8 @@ type FrameType string
 
 // Control commands sent from the UI to the Core.
 const (
+	FrameCaptureStop     FrameType = "audio.capture.stop"
+	FrameAudioProgress   FrameType = "audio.progress"
 	FrameAudioPlayback   FrameType = "audio.playback"
 	FrameAudioResume     FrameType = "audio.resume"
 	FrameProviderCheck   FrameType = "provider.check"
@@ -21,6 +23,7 @@ const (
 
 // Events sent from the Core to the UI.
 const (
+	FrameDuck            FrameType = "audio.duck"
 	FrameSegmentEnd      FrameType = "audio.segment.end"
 	FrameReplyEnd        FrameType = "audio.reply.end"
 	FrameReplyStatus     FrameType = "audio.reply.status"
