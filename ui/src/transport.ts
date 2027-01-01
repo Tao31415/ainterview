@@ -12,6 +12,9 @@ export type FrameType =
   | "session.end"
   | "opening.audio.end"
   | "opening.playback"
+  | "audio.capture.stop"
+  | "audio.duck"
+  | "audio.progress"
   | "audio.segment.end"
   | "audio.reply.end"
   | "audio.reply.status"
@@ -141,6 +144,8 @@ function wsUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss" : "ws";
   const url = new URL(`${protocol}://${window.location.host}/ws`);
   url.searchParams.set("reply_audio", "1");
+  if (new URLSearchParams(window.location.search).get("duplex") !== "0")
+    url.searchParams.set("duplex", "1");
   if (preferredAudioFormat() === "pcm") {
     url.searchParams.set("audio", "pcm");
   }

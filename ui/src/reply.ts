@@ -30,12 +30,33 @@ export function replyPlayer(
   from: number,
   pipe: AudioPipe,
   send: (event: Envelope) => void,
+  attempt: number,
+  limited: boolean,
 ) {
   let next = from;
   let confirmed = from - 1;
   let started = confirmed;
   let closed = false;
   let decoding = Promise.resolve();
+  let playedSamples = 0;
+  let reported = 0;
+  // All decoders and PCM buffers feed one monotonically increasing clock
+  // per attempt. Never count queued, discarded or stopped sources.
+  function progress(samples: number) {
+    if (closed) return;
+    playedSamples += samples;
+    if (playedSamples - reported < 4800) return;
+    reported = playedSamples;
+    send({
+      type: "audio.progress",
+      data: {
+        session_id: session,
+        reply_id: id,
+        attempt,
+        played_samples: playedSamples,
+      },
+    });
+  }
 
   function report(index: number, result: "ready" | "unknown") {
     send({
@@ -64,7 +85,7 @@ export function replyPlayer(
     if (index !== next || data.byteLength === 8) return stop();
     decoding = decoding
       .then(() => {
-        if (!closed) pipe.play(data.slice(8));
+        if (!closed) pipe.play(data.slice(8), limited ? progress : undefined);
       })
       .catch(stop);
   }
@@ -87,5 +108,5 @@ export function replyPlayer(
       })
       .catch(stop);
   }
-  return { id, session, play, end, stop };
+  return { id, session, attempt, play, end, stop, duck: pipe.duck };
 }

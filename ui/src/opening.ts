@@ -35,6 +35,7 @@ export function openingPlayer(
   return {
     session,
     id,
+    duck: pipe.duck,
     stop,
     play(data: ArrayBuffer) {
       if (closed) return;

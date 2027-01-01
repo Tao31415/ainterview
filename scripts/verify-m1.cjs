@@ -303,7 +303,12 @@ async function verifySentences(p, state, detail, restart) {
     .getByTestId("active-practice")
     .getAttribute("data-session");
   assert.deepEqual(state.speech, ["首题 1 · 甲"]);
-  const segments = ["请比较 3.14 和 3.1。", "为什么？", "请举例"];
+  await visible(p.getByTestId("duplex-mode"), "已开启");
+  const segments = [
+    "请比较 3.14 和 3.1。",
+    "为什么？还有呢？举例。继续。",
+    "请举例",
+  ];
   const full = segments.join("");
   state.reply = () => full;
   state.holdSegment = { ...gate(), text: segments[1] };
@@ -357,7 +362,7 @@ async function verifySentences(p, state, detail, restart) {
   await p.waitForFunction(
     () =>
       window.liveSources.size > 1 &&
-      window.audioEvents.some((e) => e.type === "audio.reply.end"),
+      window.audioEvents.some((e) => e.type === "audio.progress"),
   );
   state.rejectSegment = segments[0];
   state.reply = () => segments[0];
