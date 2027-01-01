@@ -36,6 +36,7 @@ function analyzeGroup(
   framed = false,
   traced = false,
   seen = undefined,
+  duplex = false,
 ) {
   const { turns, spans, events, rate } = group;
   assert.equal(rate, 48000);
@@ -72,9 +73,13 @@ function analyzeGroup(
     const failure = sample === "failure";
     const split = synthesis === "sentence";
     const long = sample === "long";
-    const count = split && long ? 30 : 1;
+    const merged = duplex && split && long;
+    const naturalCount = split && long ? 30 : 1;
+    const count = merged ? 9 : naturalCount;
+    const lastSound = (j) => (merged ? Math.min(29, 4 * j) : j);
     const calls = split && failure ? 2 : count;
-    const characters = long ? (split ? 6 : 180) : 4;
+    const characters = (j) =>
+      merged && j > 0 && j < 8 ? 24 : long ? (split ? 6 : 180) : 4;
     // The fifth reply is a deliberate HTTP 400. Any sound after the
     // interrupted reply stops, through the end of the group, is unexpected.
     const outgoing = spans[1].filter(
@@ -143,7 +148,7 @@ function analyzeGroup(
         "observation",
       );
       requireValue(
-        timing.onsets === incoming.length &&
+        timing.onsets === (duplex ? 1 : incoming.length) &&
           eventTimes("barge-in").length === timing.onsets,
         "onset",
       );
@@ -179,7 +184,7 @@ function analyzeGroup(
         requests.every(
           (r, j) =>
             (traced || r.at >= (split ? asr[0] : generated[0])) &&
-            r.characters === characters &&
+            r.characters === characters(j) &&
             (!framed ||
               (r.matches === true &&
                 r.ordinal === j + 1 &&
@@ -255,7 +260,7 @@ function analyzeGroup(
             segments.every(
               (e, j) =>
                 e.index === j + 1 &&
-                e.characters === characters &&
+                e.characters === characters(j) &&
                 !e.fallback &&
                 firstPackets[j]?.index === j + 1 &&
                 firstPackets[j].at <= e.at &&
@@ -271,7 +276,7 @@ function analyzeGroup(
                 e.result === "ready" &&
                 e.index === j + 1 &&
                 e.at >= segments[j]?.at &&
-                e.at >= origin + ms(outgoing[j]?.[1]) - jitter,
+                e.at >= origin + ms(outgoing[lastSound(j)]?.[1]) - jitter,
             ) &&
             replies.length === 1 &&
             final?.result === "ready" &&
@@ -341,7 +346,7 @@ function analyzeGroup(
         if (active && !missed) interruption = round(ms(last - cut));
       } else {
         requireValue(
-          outgoing.length === count &&
+          outgoing.length === naturalCount &&
             outgoing.every(([a, b]) => ms(b - a) >= 300 && ms(b - a) < 350),
           "incomplete_audio",
         );
@@ -406,7 +411,7 @@ function analyzeGroup(
   });
 }
 
-function summarize(data) {
+function summarize(data, duplex = false) {
   assert.ok(data.schema === 1 || data.schema === 3);
   const traced = data.schema === 3;
   if (traced) assert.equal(data.replyAudio, 1);
@@ -448,6 +453,7 @@ function summarize(data) {
           data.replyAudio === 1,
           traced,
           seen,
+          duplex,
         ),
       );
       const sum = (key) => turns.reduce((acc, t) => acc + t[key], 0);

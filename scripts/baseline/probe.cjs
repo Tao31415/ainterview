@@ -5,7 +5,26 @@ function devices() {
   const stamp = () => performance.now();
   const events = [];
   let uplink = 0;
+  let negotiated = false;
+  let flow;
+  function trace(kind, reply, index, samples, attempt) {
+    if (flow)
+      flow.wire.push({ kind, at: stamp(), reply, index, samples, attempt });
+  }
   const record = ({ type, data }) => {
+    if (type === "hello") negotiated = data?.duplex === 1;
+    if (
+      type === "audio.progress" ||
+      type === "audio.duck" ||
+      (type === "audio.playback" && data.result === "ready")
+    )
+      trace(
+        type,
+        data.reply_id,
+        data.segment_index,
+        data.played_samples,
+        data.attempt,
+      );
     if (
       ![
         "audio.segment.end",
@@ -53,6 +72,15 @@ function devices() {
       this.addEventListener("message", ({ data }) => {
         if (typeof data !== "string") {
           const view = new DataView(data);
+          if (flow)
+            trace(
+              "packet",
+              view.getUint32(0),
+              view.getUint32(4),
+              new URL(this.url).searchParams.get("audio") === "pcm"
+                ? (data.byteLength - 8) / 2
+                : 960,
+            );
           const prev = events.at(-1);
           if (
             prev?.kind !== "packet" ||
@@ -98,7 +126,10 @@ function devices() {
   // One worklet observes the generated microphone and the UI's audio output
   // on a common sample clock. Its own output stays silent. Do not infer
   // playback from packet delivery, source.start(), source.stop() or onended.
-  window.beginSampleGroup = async (processor) => {
+  window.beginSampleGroup = async (processor, measure = false) => {
+    flow = measure
+      ? { negotiated, wire: [], reduced: [], scheduled: [] }
+      : undefined;
     await check?.close();
     check = null;
     const ctx = new NativeContext({ sampleRate: 48000 });
@@ -112,6 +143,7 @@ function devices() {
     }
     const tap = new AudioWorkletNode(ctx, "baseline-tap", {
       numberOfInputs: 2,
+      processorOptions: { measure },
     });
     tap.connect(ctx.destination);
     const dest = ctx.createMediaStreamDestination();
@@ -130,9 +162,30 @@ function devices() {
     const speaker = ctx.createGain();
     speaker.connect(tap, 0, 1);
     speaker.connect(ctx.destination);
+    // Observe the final gain stage after attenuation, including its recovery.
+    const createGain = ctx.createGain.bind(ctx);
+    ctx.createGain = () => {
+      const gain = createGain();
+      const connect = gain.connect.bind(gain);
+      gain.connect = (target, ...args) =>
+        connect(target === ctx.destination ? speaker : target, ...args);
+      return gain;
+    };
     const createSource = ctx.createBufferSource.bind(ctx);
     ctx.createBufferSource = () => {
       const source = createSource();
+      if (flow) {
+        const start = source.start.bind(source);
+        source.start = (at, ...rest) => {
+          const sample = (t) => Math.round(t * ctx.sampleRate);
+          flow.scheduled.push([
+            sample(ctx.currentTime),
+            sample(at),
+            sample(source.buffer.duration),
+          ]);
+          return start(at, ...rest);
+        };
+      }
       const connect = source.connect.bind(source);
       source.connect = (target, ...args) =>
         connect(target === ctx.destination ? speaker : target, ...args);
@@ -154,7 +207,12 @@ function devices() {
     tap.port.onmessage = ({ data }) => {
       frame = data.through;
       for (const [channel, first, last] of data.ranges) {
-        const list = channel === 2 ? signal : spans[channel];
+        const list =
+          channel === 3
+            ? flow.reduced
+            : channel === 2
+              ? signal
+              : spans[channel];
         const prev = list.at(-1);
         // Ignore zero crossings, preserve pauses and any resumption.
         if (prev && first - prev[1] < rate * 0.01) prev[1] = last;
@@ -195,11 +253,12 @@ function devices() {
         return { origin, startFrame, uplink, cursor: events.length };
       },
       snapshot() {
-        return { events, spans, signal, frame, rate, uplink };
+        return { events, spans, signal, frame, rate, uplink, flow };
       },
     };
   };
   window.releaseSampleGroup = async () => {
+    flow = undefined;
     await window.probe.close();
     window.AudioContext = NativeContext;
     stream = undefined;
@@ -209,11 +268,22 @@ function devices() {
 // Runs on the render thread. Send frame indices only, never audio samples.
 function worklet() {
   class Tap extends AudioWorkletProcessor {
+    constructor(options) {
+      super();
+      this.measure = options.processorOptions.measure;
+    }
     process(inputs, outputs) {
       const ranges = [];
       for (const [channel, input] of inputs.entries()) {
         const samples = input[0];
         if (!samples) continue;
+        if (this.measure && channel === 1) {
+          // Full synthetic amplitude is 0.153. A quarter is about 0.038.
+          let peak = 0;
+          for (const value of samples) peak = Math.max(peak, Math.abs(value));
+          if (peak > 0.02 && peak < 0.06)
+            ranges.push([3, currentFrame, currentFrame + samples.length]);
+        }
         let first = 0;
         let end = samples.length;
         if (channel === 0) {
